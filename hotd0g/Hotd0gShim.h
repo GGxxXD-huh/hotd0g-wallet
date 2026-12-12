@@ -37,6 +37,7 @@ NSDictionary *hd_status(NSString *path);
 NSDictionary *hd_list(NSString *path);
 NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes);
 NSDictionary *hd_write(NSString *path, NSData *data);
+NSDictionary *hd_remove(NSString *path);
 
 NSDictionary *hd_identity(void);
 

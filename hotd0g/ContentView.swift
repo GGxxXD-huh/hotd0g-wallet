@@ -17,6 +17,7 @@ struct WalletCard: Identifiable, Hashable {
     let id: String
     let folderName: String
     let folderPath: String
+    let cachePath: String
     let title: String
     let subtitle: String
     let assets: [WalletAsset]
@@ -68,37 +69,38 @@ struct ContentView: View {
     @State private var connected = false
     @State private var cards: [WalletCard] = []
     @State private var selectedCardID: String = ""
-    @State private var selectedAssetID: String = ""
+    @State private var currentCardPreview: UIImage?
 
     @State private var pickedItem: PhotosPickerItem?
     @State private var pickedImage: UIImage?
     @State private var croppedPreview: UIImage?
-    @State private var croppedPNGData: Data?
 
     private var selectedCard: WalletCard? {
         cards.first(where: { $0.id == selectedCardID })
     }
 
-    private var selectedAsset: WalletAsset? {
-        selectedCard?.assets.first(where: { $0.id == selectedAssetID })
+    private var backgroundAssets: [WalletAsset] {
+        guard let card = selectedCard else { return [] }
+        let bgs = card.assets.filter { isBackgroundLayer($0.name) }
+        return bgs.isEmpty ? Array(card.assets.prefix(1)) : bgs
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("1. Эксплоит и индексация") {
-                    Button("1. Проверить доступ (Wallet + Passcode)") {
+                Section("1. Сканирование карт") {
+                    Button("1. Сканировать карты Wallet + TelephonyUI") {
                         scanAll()
                     }
                     if !cards.isEmpty {
-                        Text("Найдено карт: \(cards.count)")
+                        Text("Найдено карт (.pkpass): \(cards.count)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
                 if !cards.isEmpty {
-                    Section("2. Выбор карты и слоя") {
+                    Section("2. Выбор карты") {
                         Picker("Карта", selection: $selectedCardID) {
                             ForEach(cards) { card in
                                 Text("\(card.title) (\(card.assets.count) PNG)").tag(card.id)
@@ -107,53 +109,56 @@ struct ContentView: View {
                         if let card = selectedCard {
                             if !card.subtitle.isEmpty {
                                 Text(card.subtitle)
-                                    .font(.caption)
+                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
-                            if card.assets.isEmpty {
-                                Text("PNG-файлы в этой карте не найдены")
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                            } else {
-                                Picker("Файл обложки", selection: $selectedAssetID) {
-                                    ForEach(card.assets) { asset in
-                                        Text("\(asset.name) [\(asset.width)x\(asset.height)] \(asset.writable ? "RW" : "RO")")
-                                            .tag(asset.id)
-                                    }
+                            if let cur = currentCardPreview {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Текущая обложка:")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Image(uiImage: cur)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(maxHeight: 140)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
                             }
+                            Text("Слоёв обложки для замены: \(backgroundAssets.map { "\($0.name) [\($0.width)x\($0.height)]" }.joined(separator: ", "))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
 
-                    Section("3. Фото и обрезка") {
+                    Section("3. Новое фото и применение") {
                         PhotosPicker(selection: $pickedItem, matching: .images) {
                             Label(pickedImage == nil ? "Выбрать фото из галереи" : "Выбрать другое фото", systemImage: "photo")
                         }
-                        if let asset = selectedAsset {
-                            Text("Целевой размер: \(asset.width) x \(asset.height) px")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
                         if let preview = croppedPreview {
-                            Image(uiImage: preview)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxHeight: 160)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Превью после обрезки:")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Image(uiImage: preview)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxHeight: 140)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
                         }
-                        Button("2. Применить фото на карту") {
-                            applyImageToSelectedAsset()
+                        Button("2. Заменить все слои обложки + очистить .cache") {
+                            applyImageToSelectedCard()
                         }
-                        .disabled(croppedPNGData == nil || selectedAsset == nil)
+                        .disabled(pickedImage == nil || backgroundAssets.isEmpty)
 
-                        Button("Откатить оригинал из бэкапа", role: .destructive) {
-                            restoreSelectedAsset()
+                        Button("Откатить оригинал из бэкапа + очистить .cache", role: .destructive) {
+                            restoreSelectedCard()
                         }
-                        .disabled(selectedAsset == nil)
+                        .disabled(backgroundAssets.isEmpty)
                     }
                 }
 
-                Section("Лог (пишется в Documents/hotd0g_wallet.log)") {
+                Section("Лог (Documents/hotd0g_wallet.log)") {
                     ScrollViewReader { proxy in
                         ScrollView {
                             Text(console.output)
@@ -163,7 +168,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id("bottom")
                         }
-                        .frame(height: 240)
+                        .frame(height: 220)
                         .onChange(of: console.output) { _, _ in
                             withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                         }
@@ -179,15 +184,12 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("hotd0g Wallet Lab")
+            .navigationTitle("Wallet Card Lab v2")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { console.start() }
             .onChange(of: selectedCardID) { _, _ in
-                pickDefaultAsset()
-                recomputeCrop()
-            }
-            .onChange(of: selectedAssetID) { _, _ in
-                recomputeCrop()
+                loadCurrentCardPreview()
+                recomputePreviewCrop()
             }
             .onChange(of: pickedItem) { _, newItem in
                 loadPickedPhoto(newItem)
@@ -201,7 +203,7 @@ struct ContentView: View {
         if !connected {
             let r = asDict(hd_connect())
             connected = r.bool("ok")
-            console.append("connect: ok=\(connected) control=\(r["control"] ?? "?")")
+            console.append("connect: ok=\(connected)")
         }
     }
 
@@ -209,59 +211,53 @@ struct ContentView: View {
         ensureConnected()
         cards = []
 
-        // 1. Check TelephonyUI caches (passcode buttons)
-        let cachesPath = "/private/var/mobile/Library/Caches"
-        let cachesGrant = asDict(hd_fid_grant(cachesPath))
-        let cachesOK = cachesGrant.bool("ok")
-        let cachesResolved = cachesGrant.str("resolved")
-        console.append("[Caches] ok=\(cachesOK) token=\(cachesGrant["tokenClass"] ?? "?") err=\(cachesGrant["error"] ?? "none")")
-        if cachesOK, !cachesResolved.isEmpty {
-            let entries = asDict(hd_list(cachesResolved))["entries"] as? [[AnyHashable: Any]] ?? []
-            let tel = entries.map { $0.str("name") }.filter { $0.lowercased().contains("telephony") }
-            console.append("[Caches] total=\(entries.count), TelephonyUI entries: \(tel.isEmpty ? "NONE" : tel.joined(separator: ", "))")
+        // Check TelephonyUI cache paths for passcode customization
+        for telPath in [
+            "/private/var/mobile/Library/Caches/TelephonyUI-9",
+            "/private/var/mobile/Library/Caches/TelephonyUI-10",
+            "/private/var/mobile/Library/Caches/TelephonyUI-8"
+        ] {
+            let g = asDict(hd_fid_grant(telPath))
+            console.append("[TelephonyUI] \(telPath) -> ok=\(g.bool("ok")) token=\(g["tokenClass"] ?? "none")")
+            if g.bool("ok"), !g.str("resolved").isEmpty {
+                let entries = asDict(hd_list(g.str("resolved")))["entries"] as? [[AnyHashable: Any]] ?? []
+                console.append("[TelephonyUI] \(telPath) entries=\(entries.count): \(entries.prefix(6).map { $0.str("name") }.joined(separator: ", "))")
+            }
         }
 
-        // 2. Grant & index Wallet Passes/Cards
+        // Scan Wallet Cards (.pkpass only; map sibling .cache folder)
         let cardsPath = "/private/var/mobile/Library/Passes/Cards"
         let grant = asDict(hd_fid_grant(cardsPath))
         let ok = grant.bool("ok")
         let resolved = grant.str("resolved")
-        let tokenClass = grant["tokenClass"] as? String ?? "none"
-        console.append("[Wallet] fid_grant ok=\(ok) resolved=\(resolved) token=\(tokenClass)")
+        console.append("[Wallet] fid_grant ok=\(ok) resolved=\(resolved) token=\(grant["tokenClass"] ?? "none")")
         guard ok, !resolved.isEmpty else {
             console.append("[Wallet] FAILED: \(grant["error"] ?? grant["detail"] ?? "?")")
             return
         }
 
-        let writableRoot = asDict(hd_status(resolved)).bool("writable")
-        console.append("[Wallet] Cards root W_OK=\(writableRoot)")
-
         let entries = asDict(hd_list(resolved))["entries"] as? [[AnyHashable: Any]] ?? []
-        console.append("[Wallet] Listed \(entries.count) items in Cards")
-
         var found: [WalletCard] = []
+
         for e in entries where e.bool("isDir") {
             let name = e.str("name")
-            guard !name.isEmpty, name != ".", name != ".." else { continue }
+            guard name.hasSuffix(".pkpass") else { continue }
             let cardPath = resolved + "/" + name
-            // Ensure grant on subfolder too if needed
+            let baseID = String(name.dropLast(".pkpass".count))
+            let cachePath = resolved + "/" + baseID + ".cache"
             let cardEntries = asDict(hd_list(cardPath))["entries"] as? [[AnyHashable: Any]] ?? []
 
-            var title = name
-            var subtitle = ""
+            var title = baseID
+            var subtitle = name
             if cardEntries.contains(where: { $0.str("name") == "pass.json" }) {
                 let rd = asDict(hd_read(cardPath + "/pass.json", 0, 65536))
                 if rd.bool("ok"), let data = rd["data"] as? Data,
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    let desc = obj["description"] as? String ?? ""
                     let org = obj["organizationName"] as? String ?? ""
+                    let desc = obj["description"] as? String ?? ""
                     let logo = obj["logoText"] as? String ?? ""
-                    let ptid = obj["passTypeIdentifier"] as? String ?? ""
                     let parts = [org, desc, logo].filter { !$0.isEmpty }
-                    if !parts.isEmpty {
-                        title = parts.joined(separator: " — ")
-                    }
-                    subtitle = ptid
+                    if !parts.isEmpty { title = parts.joined(separator: " — ") }
                 }
             }
 
@@ -276,9 +272,7 @@ struct ContentView: View {
                     (w, h) = parsePNGSize(hdr)
                 }
                 let st = asDict(hd_status(fpath))
-                let isWritable = st.bool("writable")
-                let sz = st["size"] as? Int ?? 0
-                assets.append(WalletAsset(id: fpath, name: fname, fullPath: fpath, width: w, height: h, sizeBytes: sz, writable: isWritable))
+                assets.append(WalletAsset(id: fpath, name: fname, fullPath: fpath, width: w, height: h, sizeBytes: st["size"] as? Int ?? 0, writable: st.bool("writable")))
             }
 
             assets.sort { a, b in
@@ -288,32 +282,46 @@ struct ContentView: View {
                 return (a.width * a.height) > (b.width * b.height)
             }
 
-            console.append("[Card] \(title) (\(name)) -> \(assets.count) PNGs")
-            for a in assets {
-                console.append("   • \(a.name) [\(a.width)x\(a.height)] W_OK=\(a.writable)")
-            }
-            found.append(WalletCard(id: name, folderName: name, folderPath: cardPath, title: title, subtitle: subtitle, assets: assets))
+            // Log sibling .cache contents
+            let cacheEntries = asDict(hd_list(cachePath))["entries"] as? [[AnyHashable: Any]] ?? []
+            console.append("[Card] \(title) | PNGs=\(assets.count) | .cache items=\(cacheEntries.count)")
+            found.append(WalletCard(id: name, folderName: name, folderPath: cardPath, cachePath: cachePath, title: title, subtitle: subtitle, assets: assets))
         }
 
         cards = found
         if let first = found.first {
             selectedCardID = first.id
-            pickDefaultAsset()
+            loadCurrentCardPreview()
         }
+    }
+
+    private func isBackgroundLayer(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        if lower.contains("~watch") { return false }
+        return lower.hasPrefix("cardbackground") || lower.hasPrefix("background") || lower.hasPrefix("diffuse") || lower.hasPrefix("strip")
     }
 
     private func priorityScore(_ name: String) -> Int {
         let lower = name.lowercased()
-        if lower.contains("cardbackgroundcombined") { return 100 }
+        if lower.contains("~watch") { return 1 }
+        if lower.contains("cardbackgroundcombined@3x") { return 100 }
+        if lower.contains("cardbackgroundcombined@2x") { return 95 }
         if lower.contains("cardbackground") { return 90 }
+        if lower.contains("background@3x") { return 85 }
         if lower.contains("background") { return 80 }
-        if lower.contains("strip") { return 70 }
-        if lower.contains("thumbnail") { return 60 }
+        if lower.contains("diffuse@3x") { return 75 }
+        if lower.contains("diffuse") { return 70 }
+        if lower.contains("strip") { return 60 }
         return 10
     }
 
-    private func pickDefaultAsset() {
-        selectedAssetID = selectedCard?.assets.first?.id ?? ""
+    private func loadCurrentCardPreview() {
+        currentCardPreview = nil
+        guard let firstAsset = backgroundAssets.first else { return }
+        let rd = asDict(hd_read(firstAsset.fullPath, 0, 15_000_000))
+        if rd.bool("ok"), let data = rd["data"] as? Data, let img = UIImage(data: data) {
+            currentCardPreview = img
+        }
     }
 
     private func loadPickedPhoto(_ item: PhotosPickerItem?) {
@@ -324,24 +332,20 @@ struct ContentView: View {
                 await MainActor.run {
                     pickedImage = img
                     console.append("Picked photo: \(Int(img.size.width))x\(Int(img.size.height))")
-                    recomputeCrop()
+                    recomputePreviewCrop()
                 }
             }
         }
     }
 
-    private func recomputeCrop() {
-        guard let img = pickedImage, let asset = selectedAsset, asset.width > 0, asset.height > 0 else {
-            croppedPreview = pickedImage
-            croppedPNGData = nil
-            return
-        }
-        let targetSize = CGSize(width: asset.width, height: asset.height)
+    private func renderCropped(img: UIImage, width: Int, height: Int) -> UIImage? {
+        guard width > 0, height > 0 else { return nil }
+        let targetSize = CGSize(width: width, height: height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let outImg = renderer.image { _ in
+        return renderer.image { _ in
             let scale = max(targetSize.width / img.size.width, targetSize.height / img.size.height)
             let w = img.size.width * scale
             let h = img.size.height * scale
@@ -349,9 +353,14 @@ struct ContentView: View {
             let y = (targetSize.height - h) / 2.0
             img.draw(in: CGRect(x: x, y: y, width: w, height: h))
         }
-        croppedPreview = outImg
-        croppedPNGData = outImg.pngData()
-        console.append("Cropped to \(asset.width)x\(asset.height) PNG (\(croppedPNGData?.count ?? 0) bytes)")
+    }
+
+    private func recomputePreviewCrop() {
+        guard let img = pickedImage, let first = backgroundAssets.first else {
+            croppedPreview = pickedImage
+            return
+        }
+        croppedPreview = renderCropped(img: img, width: first.width, height: first.height)
     }
 
     private func backupURL(card: WalletCard, asset: WalletAsset) -> URL {
@@ -361,39 +370,65 @@ struct ContentView: View {
         return dir.appendingPathComponent("\(card.folderName)__\(asset.name)")
     }
 
-    private func applyImageToSelectedAsset() {
-        guard let card = selectedCard, let asset = selectedAsset, let data = croppedPNGData else { return }
-        let bURL = backupURL(card: card, asset: asset)
-        if !FileManager.default.fileExists(atPath: bURL.path) {
-            let rd = asDict(hd_read(asset.fullPath, 0, 10_000_000))
-            if rd.bool("ok"), let orig = rd["data"] as? Data {
-                try? orig.write(to: bURL)
-                console.append("[Backup] Saved original (\(orig.count) B) -> \(bURL.lastPathComponent)")
+    private func clearCacheFolder(for card: WalletCard) {
+        let entries = asDict(hd_list(card.cachePath))["entries"] as? [[AnyHashable: Any]] ?? []
+        console.append("[Cache] Clearing \(entries.count) items in \(card.cachePath)")
+        var removed = 0
+        for e in entries {
+            let name = e.str("name")
+            guard !name.isEmpty, name != ".", name != ".." else { continue }
+            let target = card.cachePath + "/" + name
+            let rm = asDict(hd_remove(target))
+            if rm.bool("ok") {
+                removed += 1
             } else {
-                console.append("[Backup] Warning: could not read original before write")
+                console.append("[Cache] Failed removing \(name): \(rm["error"] ?? "?")")
             }
         }
-        let wr = asDict(hd_write(asset.fullPath, data))
-        if wr.bool("ok") {
-            console.append("[Write] SUCCESS wrote \(wr["bytesWritten"] ?? 0) B to \(asset.fullPath). Reboot/kill passd to see in Wallet.")
-        } else {
-            console.append("[Write] FAILED errno=\(wr["errnoValue"] ?? "?") err=\(wr["error"] ?? "?")")
-        }
+        console.append("[Cache] Removed \(removed)/\(entries.count) cached items")
     }
 
-    private func restoreSelectedAsset() {
-        guard let card = selectedCard, let asset = selectedAsset else { return }
-        let bURL = backupURL(card: card, asset: asset)
-        guard let orig = try? Data(contentsOf: bURL) else {
-            console.append("[Restore] No backup found at \(bURL.lastPathComponent)")
-            return
+    private func applyImageToSelectedCard() {
+        guard let card = selectedCard, let img = pickedImage else { return }
+        for asset in backgroundAssets {
+            let bURL = backupURL(card: card, asset: asset)
+            if !FileManager.default.fileExists(atPath: bURL.path) {
+                let rd = asDict(hd_read(asset.fullPath, 0, 15_000_000))
+                if rd.bool("ok"), let orig = rd["data"] as? Data {
+                    try? orig.write(to: bURL)
+                    console.append("[Backup] Saved \(asset.name) (\(orig.count) B)")
+                }
+            }
+            guard let outImg = renderCropped(img: img, width: asset.width, height: asset.height),
+                  let png = outImg.pngData() else {
+                console.append("[Write] Skip \(asset.name) (render failed)")
+                continue
+            }
+            let wr = asDict(hd_write(asset.fullPath, png))
+            if wr.bool("ok") {
+                console.append("[Write] OK \(asset.name) [\(asset.width)x\(asset.height)] (\(wr["bytesWritten"] ?? 0) B)")
+            } else {
+                console.append("[Write] FAIL \(asset.name): errno=\(wr["errnoValue"] ?? "?") err=\(wr["error"] ?? "?")")
+            }
         }
-        let wr = asDict(hd_write(asset.fullPath, orig))
-        if wr.bool("ok") {
-            console.append("[Restore] SUCCESS restored \(orig.count) B to \(asset.fullPath)")
-        } else {
-            console.append("[Restore] FAILED errno=\(wr["errnoValue"] ?? "?") err=\(wr["error"] ?? "?")")
+        clearCacheFolder(for: card)
+        loadCurrentCardPreview()
+        console.append("DONE! Reboot iPhone to let passd rebuild Wallet cache.")
+    }
+
+    private func restoreSelectedCard() {
+        guard let card = selectedCard else { return }
+        for asset in backgroundAssets {
+            let bURL = backupURL(card: card, asset: asset)
+            guard let orig = try? Data(contentsOf: bURL) else {
+                console.append("[Restore] No backup for \(asset.name)")
+                continue
+            }
+            let wr = asDict(hd_write(asset.fullPath, orig))
+            console.append("[Restore] \(asset.name): ok=\(wr.bool("ok"))")
         }
+        clearCacheFolder(for: card)
+        loadCurrentCardPreview()
     }
 
     private func parsePNGSize(_ data: Data) -> (Int, Int) {

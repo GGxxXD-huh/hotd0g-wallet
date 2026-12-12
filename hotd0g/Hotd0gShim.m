@@ -1327,4 +1327,12 @@ NSDictionary *hd_write(NSString *path, NSData *data) {
     return @{ @"ok": @YES, @"bytesWritten": @(totalWritten) };
 }
 
+NSDictionary *hd_remove(NSString *path) {
+    if (!path.length) return @{ @"ok": @NO, @"error": @"empty path" };
+    NSError *err = nil;
+    BOOL ok = [[NSFileManager defaultManager] removeItemAtPath:path error:&err];
+    if (ok) return @{ @"ok": @YES };
+    return @{ @"ok": @NO, @"error": err.localizedDescription ?: @"remove failed", @"errnoValue": @(errno) };
+}
+
 

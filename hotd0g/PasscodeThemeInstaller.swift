@@ -7,62 +7,75 @@ struct PasscodeScanResult {
 }
 
 enum PasscodeThemeInstaller {
-    static func scanTelephonyUI(log: (String) -> Void) -> PasscodeScanResult? {
-        let telHits = hd_search_inodes("TelephonyUI") ?? []
-        log("[Passcode] inode search 'TelephonyUI': \(telHits.count) hits")
+    // Exact TelephonyUI-10 filenames used by iOS 18-27 & AirCard
+    static let digitSuffixes: [Int: String] = [
+        0: "0---",
+        1: "1---",
+        2: "2-A B C--",
+        3: "3-D E F--",
+        4: "4-G H I--",
+        5: "5-J K L--",
+        6: "6-M N O--",
+        7: "7-P Q R S--",
+        8: "8-T U V--",
+        9: "9-W X Y Z--"
+    ]
 
-        // Collect unique TelephonyUI-* directories (normalize /var -> /private/var)
-        var dirs: [String] = []
-        var seen = Set<String>()
+    static func grantSystemTelephonyUI(log: (String) -> Void) -> String? {
+        // Try direct grant on Caches/TelephonyUI-10, then Caches, then Library root (like Passes/Cards)
+        let attempts = [
+            ("/private/var/mobile/Library/Caches/TelephonyUI-10", ""),
+            ("/private/var/mobile/Library/Caches", "/TelephonyUI-10"),
+            ("/private/var/mobile/Library", "/Caches/TelephonyUI-10")
+        ]
+        for (grantPath, suffix) in attempts {
+            let g = hd_fid_grant(grantPath) as? [AnyHashable: Any] ?? [:]
+            let ok = g["ok"] as? Bool ?? false
+            let resolved = g["resolved"] as? String ?? ""
+            log("[Passcode] fid_grant \(grantPath) -> ok=\(ok) token=\(g["tokenClass"] ?? "none")")
+            if ok, !resolved.isEmpty {
+                let target = resolved + suffix
+                _ = hd_mkdir(target)
+                let st = hd_status(target) as? [AnyHashable: Any] ?? [:]
+                log("[Passcode] system target \(target) exists=\(st["exists"] ?? false) W_OK=\(st["writable"] ?? false)")
+                if st["writable"] as? Bool ?? false {
+                    return target
+                }
+            }
+        }
+        return nil
+    }
+
+    static func scanTelephonyUI(log: (String) -> Void) -> PasscodeScanResult? {
+        var allDirs: [String] = []
+        if let sysDir = grantSystemTelephonyUI(log: log) {
+            allDirs.append(sysDir)
+        }
+
+        // Also include LocalAuthenticationUIService TelephonyUI-10
+        let telHits = hd_search_inodes("TelephonyUI") ?? []
+        var seen = Set<String>(allDirs)
         for h in telHits {
             let norm = h.hasPrefix("/private") ? h : "/private" + h
-            let dir: String
-            if norm.lowercased().hasSuffix(".png") || norm.lowercased().hasSuffix(".cpbitmap") {
-                dir = (norm as NSString).deletingLastPathComponent
-            } else {
-                dir = norm
-            }
-            if seen.insert(dir).inserted {
-                dirs.append(dir)
-            }
-        }
-        for fallback in [
-            "/private/var/mobile/Library/Caches/TelephonyUI-10",
-            "/private/var/mobile/Library/Caches/TelephonyUI-9",
-            "/private/var/mobile/Library/Caches/TelephonyUI-8"
-        ] {
-            if seen.insert(fallback).inserted { dirs.append(fallback) }
-        }
-
-        for dir in dirs {
-            var resolved = ""
-            if dir.hasPrefix("/private/var/mobile/Containers") {
+            let dir = (norm.lowercased().hasSuffix(".png") || norm.lowercased().hasSuffix(".cpbitmap"))
+                ? (norm as NSString).deletingLastPathComponent
+                : norm
+            if dir.hasPrefix("/private/var/mobile/Containers") && seen.insert(dir).inserted {
                 let g = hd_photos_grant(dir) as? [AnyHashable: Any] ?? [:]
-                log("[Passcode] photos_grant \(dir) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
-                if g["ok"] as? Bool ?? false { resolved = g["url"] as? String ?? "" }
-            } else {
-                let g = hd_fid_grant(dir) as? [AnyHashable: Any] ?? [:]
-                log("[Passcode] fid_grant \(dir) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
-                if g["ok"] as? Bool ?? false { resolved = g["resolved"] as? String ?? "" }
-            }
-
-            guard !resolved.isEmpty else { continue }
-            let entries = (hd_list(resolved) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
-            let imgFiles = entries
-                .filter { !($0["isDir"] as? Bool ?? false) }
-                .compactMap { $0["name"] as? String }
-                .filter {
-                    let l = $0.lowercased()
-                    return l.hasSuffix(".png") || l.hasSuffix(".cpbitmap")
+                if g["ok"] as? Bool ?? false, let url = g["url"] as? String, !url.isEmpty {
+                    allDirs.append(url)
                 }
-                .sorted()
-            if !imgFiles.isEmpty {
-                log("[Passcode] FOUND \(resolved) with \(imgFiles.count) button files: \(imgFiles.prefix(5).joined(separator: ", "))")
-                return PasscodeScanResult(dirPath: resolved, files: imgFiles)
             }
         }
-        log("[Passcode] No writable TelephonyUI-* directory found")
-        return nil
+
+        guard let primary = allDirs.first else {
+            log("[Passcode] No writable TelephonyUI-10 directory found")
+            return nil
+        }
+        let entries = (hd_list(primary) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+        let files = entries.filter { !($0["isDir"] as? Bool ?? false) }.compactMap { $0["name"] as? String }.sorted()
+        log("[Passcode] Primary dir: \(primary) (\(files.count) existing files)")
+        return PasscodeScanResult(dirPath: primary, files: files)
     }
 
     private static func backupDir() -> URL {
@@ -77,24 +90,12 @@ enum PasscodeThemeInstaller {
         if let first = base.first, let d = Int(String(first)), d >= 0 && d <= 9 {
             return d
         }
-        let parts = base.split(separator: "-")
-        for p in parts {
+        for p in base.split(separator: "-") {
             if p.count == 1, let d = Int(p), d >= 0 && d <= 9 {
                 return d
             }
         }
         return nil
-    }
-
-    private static func parsePNGSize(_ data: Data) -> (Int, Int) {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 24,
-              bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 else {
-            return (0, 0)
-        }
-        let w = (Int(bytes[16]) << 24) | (Int(bytes[17]) << 16) | (Int(bytes[18]) << 8) | Int(bytes[19])
-        let h = (Int(bytes[20]) << 24) | (Int(bytes[21]) << 16) | (Int(bytes[22]) << 8) | Int(bytes[23])
-        return (w, h)
     }
 
     private static func renderResizedPNG(_ data: Data, width: Int, height: Int) -> Data? {
@@ -122,108 +123,105 @@ enum PasscodeThemeInstaller {
         guard let zipData = try? Data(contentsOf: fileURL) else {
             return (false, 0, "Не удалось прочитать \(fileURL.lastPathComponent)")
         }
-        log("[Passcode] Loaded \(fileURL.lastPathComponent) (\(zipData.count) B)")
-
         let entries: [ZipEntry]
         do {
             entries = try SimpleZip.extractEntries(from: zipData)
         } catch {
             return (false, 0, error.localizedDescription)
         }
-        log("[Passcode] Parsed \(entries.count) entries from .passthm")
 
-        guard let scan = scanTelephonyUI(log: log), !scan.files.isEmpty else {
-            return (false, 0, "Папка TelephonyUI-* не найдена (см. лог)")
-        }
-
-        // Map digit (0..9) -> Data (prefer PNG for PNG targets, CPBitmap if needed)
         var pngMap: [Int: Data] = [:]
-        var cpMap: [Int: Data] = [:]
         for e in entries where !e.isDirectory {
             let lower = e.path.lowercased()
-            guard let d = digitForFilename(e.path) else { continue }
-            if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") {
-                if pngMap[d] == nil { pngMap[d] = e.data }
-            } else if lower.hasSuffix(".cpbitmap") {
-                if cpMap[d] == nil { cpMap[d] = e.data }
-            }
+            guard lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg"),
+                  let d = digitForFilename(e.path),
+                  pngMap[d] == nil else { continue }
+            pngMap[d] = e.data
         }
-        log("[Passcode] Theme digits: PNG=\(pngMap.keys.sorted()) CPBitmap=\(cpMap.keys.sorted())")
-        guard !pngMap.isEmpty || !cpMap.isEmpty else {
+        log("[Passcode] Parsed digits from .passthm: \(pngMap.keys.sorted())")
+        guard !pngMap.isEmpty else {
             return (false, 0, "В .passthm не найдено картинок цифр (0..9)")
         }
 
-        let bDir = backupDir()
-        var replaced = 0
-
-        for fname in scan.files {
-            guard let digit = digitForFilename(fname) else { continue }
-            let targetPath = scan.dirPath + "/" + fname
-            let targetIsPNG = fname.lowercased().hasSuffix(".png")
-
-            // Backup original once
-            let bURL = bDir.appendingPathComponent(fname)
-            var origData: Data?
-            let rd = hd_read(targetPath, 0, 10_000_000) as? [AnyHashable: Any] ?? [:]
-            if let orig = rd["data"] as? Data {
-                origData = orig
-                if !FileManager.default.fileExists(atPath: bURL.path) {
-                    try? orig.write(to: bURL)
-                    log("[Passcode] Backed up \(fname) (\(orig.count) B)")
+        // Collect ALL target TelephonyUI-10 dirs (system Library/Caches + LocalAuthenticationUIService)
+        var targetDirs: [String] = []
+        if let sysDir = grantSystemTelephonyUI(log: log) {
+            targetDirs.append(sysDir)
+        }
+        let telHits = hd_search_inodes("TelephonyUI") ?? []
+        var seen = Set<String>(targetDirs)
+        for h in telHits {
+            let norm = h.hasPrefix("/private") ? h : "/private" + h
+            let dir = norm.lowercased().hasSuffix(".png") ? (norm as NSString).deletingLastPathComponent : norm
+            if dir.hasPrefix("/private/var/mobile/Containers") && seen.insert(dir).inserted {
+                let g = hd_photos_grant(dir) as? [AnyHashable: Any] ?? [:]
+                if g["ok"] as? Bool ?? false, let url = g["url"] as? String, !url.isEmpty {
+                    targetDirs.append(url)
                 }
-            }
-
-            let finalData: Data
-            if targetIsPNG {
-                guard let srcImg = pngMap[digit] else { continue }
-                var w = 225, h = 225
-                if let orig = origData {
-                    let (ow, oh) = parsePNGSize(orig)
-                    if ow > 0 && oh > 0 { w = ow; h = oh }
-                }
-                guard let resized = renderResizedPNG(srcImg, width: w, height: h) else { continue }
-                finalData = resized
-            } else {
-                if let cp = cpMap[digit] {
-                    finalData = cp
-                } else if let srcImg = pngMap[digit] {
-                    let sz = hd_cpbitmap_size(targetPath) as? [AnyHashable: Any] ?? [:]
-                    let w = (sz["width"] as? Int ?? 0) > 0 ? (sz["width"] as! Int) : 225
-                    let h = (sz["height"] as? Int ?? 0) > 0 ? (sz["height"] as! Int) : 225
-                    guard let resized = renderResizedPNG(srcImg, width: w, height: h) else { continue }
-                    let conv = hd_png_to_cpbitmap(resized) as? [AnyHashable: Any] ?? [:]
-                    guard (conv["ok"] as? Bool ?? false), let cp = conv["data"] as? Data else { continue }
-                    finalData = cp
-                } else {
-                    continue
-                }
-            }
-
-            let wr = hd_write(targetPath, finalData) as? [AnyHashable: Any] ?? [:]
-            if wr["ok"] as? Bool ?? false {
-                replaced += 1
-                log("[Passcode] Wrote \(fname) (\(finalData.count) B)")
-            } else {
-                log("[Passcode] Write FAILED \(fname): \(wr["error"] ?? "?")")
             }
         }
 
-        return (replaced > 0, replaced, replaced > 0 ? "Заменено \(replaced) кнопок пинкода! Перезагрузи iPhone." : "Не удалось записать кнопки (см. лог)")
+        guard !targetDirs.isEmpty else {
+            return (false, 0, "Не удалось открыть ни одну папку TelephonyUI-10 (см. лог)")
+        }
+
+        let bDir = backupDir()
+        var totalWritten = 0
+        let locales = ["ru", "en", "other"]
+        let variants = ["white.png", "white-bold.png"]
+
+        for dir in targetDirs {
+            log("[Passcode] Writing to \(dir) ...")
+            // Backup any existing PNGs first
+            let existing = (hd_list(dir) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+            for e in existing where !($0IsDir(e)) {
+                let name = e["name"] as? String ?? ""
+                guard name.lowercased().hasSuffix(".png") else { continue }
+                let bURL = bDir.appendingPathComponent(name)
+                if !FileManager.default.fileExists(atPath: bURL.path) {
+                    let rd = hd_read(dir + "/" + name, 0, 5_000_000) as? [AnyHashable: Any] ?? [:]
+                    if let orig = rd["data"] as? Data { try? orig.write(to: bURL) }
+                }
+            }
+
+            // Write 225x225 PNGs for ru/en/other + white/white-bold (exact AirCard scheme)
+            for (digit, rawImg) in pngMap {
+                guard let suffix = digitSuffixes[digit],
+                      let resized = renderResizedPNG(rawImg, width: 225, height: 225) else { continue }
+                for loc in locales {
+                    for v in variants {
+                        let fname = "\(loc)-\(suffix)\(v)"
+                        let wr = hd_write(dir + "/" + fname, resized) as? [AnyHashable: Any] ?? [:]
+                        if wr["ok"] as? Bool ?? false {
+                            totalWritten += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        log("[Passcode] Total PNG files written across \(targetDirs.count) dirs: \(totalWritten)")
+        return (totalWritten > 0, totalWritten, totalWritten > 0
+            ? "Записано \(totalWritten) файлов в \(targetDirs.count) папок TelephonyUI-10! Перезагрузи iPhone."
+            : "Не удалось записать файлы (см. лог)")
+    }
+
+    private static func $0IsDir(_ e: [AnyHashable: Any]) -> Bool {
+        e["isDir"] as? Bool ?? false
     }
 
     static func restorePasscode(log: (String) -> Void) -> String {
-        guard let scan = scanTelephonyUI(log: log) else {
-            return "Папка TelephonyUI-* не найдена"
+        var removed = 0
+        if let sysDir = grantSystemTelephonyUI(log: log) {
+            let entries = (hd_list(sysDir) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+            for e in entries where !$0IsDir(e) {
+                let name = e["name"] as? String ?? ""
+                if (hd_remove(sysDir + "/" + name) as? [AnyHashable: Any])?["ok"] as? Bool ?? false {
+                    removed += 1
+                }
+            }
         }
-        let bDir = backupDir()
-        var restored = 0
-        for fname in scan.files {
-            let bURL = bDir.appendingPathComponent(fname)
-            guard let orig = try? Data(contentsOf: bURL) else { continue }
-            let wr = hd_write(scan.dirPath + "/" + fname, orig) as? [AnyHashable: Any] ?? [:]
-            if wr["ok"] as? Bool ?? false { restored += 1 }
-        }
-        log("[Passcode] Restored \(restored) original button files")
-        return restored > 0 ? "Откачено \(restored) кнопок! Перезагрузи iPhone." : "Бэкапов пока нет"
+        log("[Passcode] Cleared \(removed) cached files from system TelephonyUI-10 (iOS will regenerate defaults)")
+        return "Очищено \(removed) файлов кэша пинкода! Перезагрузи iPhone — вернутся стандартные кнопки."
     }
 }

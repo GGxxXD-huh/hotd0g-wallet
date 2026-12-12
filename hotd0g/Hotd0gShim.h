@@ -41,6 +41,8 @@ NSDictionary *hd_remove(NSString *path);
 NSDictionary *hd_mkdir(NSString *path);
 NSDictionary *hd_read_plist(NSString *path);
 NSDictionary *hd_open_app(NSString *bundleID);
+NSDictionary *hd_png_to_cpbitmap(NSData *pngData);
+NSDictionary *hd_cpbitmap_size(NSString *path);
 
 NSDictionary *hd_identity(void);
 

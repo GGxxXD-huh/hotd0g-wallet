@@ -82,11 +82,18 @@ struct ContentView: View {
     @State private var walletBanner: String = ""
 
     // Tendies / PosterBoard state
-    @State private var showFileImporter = false
+    @State private var showTendiesImporter = false
     @State private var pickedTendiesURL: URL?
     @State private var tendiesStatus: String = ""
     @State private var showPosterSheet = false
     @State private var tendiesBusy = false
+
+    // Passcode (.passthm) state
+    @State private var showPassthmImporter = false
+    @State private var pickedPassthmURL: URL?
+    @State private var passcodeStatus: String = ""
+    @State private var passcodeDirInfo: String = ""
+    @State private var passcodeBusy = false
 
     private var accentColor: Color { Theme.accent(accent) }
 
@@ -110,9 +117,13 @@ struct ContentView: View {
                 .tabItem { Label("Обои", systemImage: "sparkles.rectangle.stack.fill") }
                 .tag(1)
 
+            passcodeTab
+                .tabItem { Label("Пинкод", systemImage: "lock.fill") }
+                .tag(2)
+
             settingsLogTab
                 .tabItem { Label("Система", systemImage: "slider.horizontal.3") }
-                .tag(2)
+                .tag(3)
         }
         .background(VoidBackground())
         .onAppear { console.start() }
@@ -124,8 +135,8 @@ struct ContentView: View {
             loadPickedPhoto(newItem)
         }
         .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [UTType.data, UTType.zip, UTType.archive],
+            isPresented: $showTendiesImporter,
+            allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in
             switch result {
@@ -308,7 +319,7 @@ struct ContentView: View {
                             .foregroundColor(Theme.dim)
 
                         Button {
-                            showFileImporter = true
+                            showTendiesImporter = true
                         } label: {
                             HStack {
                                 Image(systemName: "doc.zipper")
@@ -359,7 +370,143 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Tab 3: Theme + Log
+    // MARK: - Tab 3: Passcode (.passthm)
+
+    private var passcodeTab: some View {
+        ZStack(alignment: .top) {
+            VoidBackground()
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(Glow(color: accentColor), alignment: .top)
+                .clipped()
+                .allowsHitTesting(false)
+
+            ScreenScroll(indicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerBar(title: "Пинкод", subtitle: "TelephonyUI • .passthm")
+
+                    SectionLabel("Проверка кэша кнопок")
+                    VStack(alignment: .leading, spacing: 12) {
+                        PrimaryButton(title: "Проверить TelephonyUI-*", color: accentColor) {
+                            ensureConnected()
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                let scan = PasscodeThemeInstaller.scanTelephonyUI { line in
+                                    DispatchQueue.main.async { console.append(line) }
+                                }
+                                DispatchQueue.main.async {
+                                    if let scan {
+                                        passcodeDirInfo = "Найдено: \(scan.dirPath) (\(scan.files.count) .cpbitmap)"
+                                    } else {
+                                        passcodeDirInfo = "Папка TelephonyUI-* не найдена на этой iOS (см. лог)"
+                                    }
+                                }
+                            }
+                        }
+                        if !passcodeDirInfo.isEmpty {
+                            Text(passcodeDirInfo)
+                                .font(.system(size: 12.5, design: .rounded))
+                                .foregroundColor(Theme.dim)
+                        }
+                    }
+                    .voidCard()
+
+                    SectionLabel("Установка темы .passthm")
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Выбери файл .passthm (или .zip с картинками цифр 0..9). Оригиналы сохраняются в бэкап перед заменой.")
+                            .font(.system(size: 14, design: .rounded))
+                            .foregroundColor(Theme.dim)
+
+                        Button {
+                            showPassthmImporter = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "lock.square.stack")
+                                    .foregroundColor(accentColor)
+                                Text(pickedPassthmURL?.lastPathComponent ?? "Выбрать файл .passthm")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundColor(Theme.dim)
+                            }
+                            .foregroundColor(Theme.text)
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
+                        }
+                        .buttonStyle(PressScale())
+
+                        PrimaryButton(
+                            title: passcodeBusy ? "Устанавливаю .passthm..." : "Применить тему пинкода",
+                            color: accentColor,
+                            disabled: pickedPassthmURL == nil || passcodeBusy
+                        ) {
+                            installSelectedPassthm()
+                        }
+
+                        Button {
+                            ensureConnected()
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                let msg = PasscodeThemeInstaller.restorePasscode { line in
+                                    DispatchQueue.main.async { console.append(line) }
+                                }
+                                DispatchQueue.main.async { passcodeStatus = msg }
+                            }
+                        } label: {
+                            Text("Откатить стандартный пинкод из бэкапа")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundColor(Theme.bad)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(PressScale())
+
+                        if !passcodeStatus.isEmpty {
+                            Text(passcodeStatus)
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
+                                .foregroundColor(Theme.text)
+                        }
+                    }
+                    .voidCard()
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
+            }
+        }
+        .fileImporter(
+            isPresented: $showPassthmImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    pickedPassthmURL = url
+                    passcodeStatus = "Выбран файл: \(url.lastPathComponent)"
+                    console.append("[Passcode] Selected \(url.lastPathComponent)")
+                }
+            case .failure(let err):
+                passcodeStatus = "Ошибка выбора файла: \(err.localizedDescription)"
+            }
+        }
+    }
+
+    private func installSelectedPassthm() {
+        guard let url = pickedPassthmURL else { return }
+        ensureConnected()
+        passcodeBusy = true
+        passcodeStatus = "Распаковываю и записываю кнопки..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = PasscodeThemeInstaller.installPassthm(fileURL: url) { line in
+                DispatchQueue.main.async { console.append(line) }
+            }
+            DispatchQueue.main.async {
+                passcodeBusy = false
+                passcodeStatus = res.message
+            }
+        }
+    }
+
+    // MARK: - Tab 4: Theme + Log
 
     private var settingsLogTab: some View {
         ZStack(alignment: .top) {
@@ -444,7 +591,7 @@ struct ContentView: View {
             }
             Spacer()
             Button {
-                tab = 2
+                tab = 3
             } label: {
                 RoundIcon(name: "gearshape.fill")
             }

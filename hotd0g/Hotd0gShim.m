@@ -1375,4 +1375,42 @@ NSDictionary *hd_open_app(NSString *bundleID) {
     return @{ @"ok": @(ok) };
 }
 
+#import <UIKit/UIKit.h>
+
+NSDictionary *hd_png_to_cpbitmap(NSData *pngData) {
+    if (!pngData.length) return @{ @"ok": @NO, @"error": @"empty png" };
+    UIImage *img = [UIImage imageWithData:pngData];
+    if (!img) return @{ @"ok": @NO, @"error": @"invalid image" };
+    SEL writeSel = NSSelectorFromString(@"writeToCPBitmapFile:flags:");
+    if (![img respondsToSelector:writeSel]) {
+        return @{ @"ok": @NO, @"error": @"writeToCPBitmapFile:flags: unavailable" };
+    }
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.cpbitmap", NSUUID.UUID.UUIDString]];
+    typedef BOOL (*WriteCPFn)(id, SEL, NSString *, int);
+    WriteCPFn fn = (WriteCPFn)[img methodForSelector:writeSel];
+    BOOL ok = fn(img, writeSel, tmpPath, 1);
+    if (!ok) {
+        return @{ @"ok": @NO, @"error": @"writeToCPBitmapFile returned NO" };
+    }
+    NSData *outData = [NSData dataWithContentsOfFile:tmpPath];
+    [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+    if (!outData.length) {
+        return @{ @"ok": @NO, @"error": @"empty cpbitmap output" };
+    }
+    return @{ @"ok": @YES, @"data": outData };
+}
+
+NSDictionary *hd_cpbitmap_size(NSString *path) {
+    if (!path.length) return @{ @"ok": @NO };
+    SEL loadSel = NSSelectorFromString(@"imageWithContentsOfCPBitmapFile:flags:");
+    if (![UIImage respondsToSelector:loadSel]) return @{ @"ok": @NO };
+    typedef UIImage *(*LoadCPFn)(id, SEL, NSString *, int);
+    LoadCPFn fn = (LoadCPFn)[UIImage methodForSelector:loadSel];
+    UIImage *img = fn([UIImage class], loadSel, path, 0);
+    if (!img) return @{ @"ok": @NO };
+    int w = (int)lrint(img.size.width * img.scale);
+    int h = (int)lrint(img.size.height * img.scale);
+    return @{ @"ok": @YES, @"width": @(w), @"height": @(h) };
+}
+
 

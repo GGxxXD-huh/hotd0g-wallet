@@ -91,6 +91,8 @@ struct ContentView: View {
     // Passcode (.passthm + photo editor) state
     @State private var showPassthmImporter = false
     @State private var pickedPassthmURL: URL?
+    @State private var parsedPassthmDigits: [Int: Data] = [:]
+    @State private var showPassthmEditor = false
     @State private var passcodeStatus: String = ""
     @State private var passcodeDirInfo: String = ""
     @State private var passcodeBusy = false
@@ -437,6 +439,25 @@ struct ContentView: View {
                         }
                         .buttonStyle(PressScale())
 
+                        if !parsedPassthmDigits.isEmpty {
+                            Button {
+                                showPassthmEditor = true
+                            } label: {
+                                HStack {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .foregroundColor(accentColor)
+                                    Text("Редактировать .passthm (масштаб / щели)")
+                                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundColor(Theme.dim)
+                                }
+                                .foregroundColor(Theme.text)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
+                            }
+                            .buttonStyle(PressScale())
+                        }
+
                         PrimaryButton(
                             title: passcodeBusy ? "Устанавливаю .passthm..." : "Применить тему пинкода",
                             color: accentColor,
@@ -478,8 +499,37 @@ struct ContentView: View {
         .sheet(isPresented: $showPassthmImporter) {
             DocumentPicker { url in
                 pickedPassthmURL = url
-                passcodeStatus = "Выбран файл: \(url.lastPathComponent)"
                 console.append("[Passcode] Selected \(url.lastPathComponent) -> \(url.path)")
+                switch PasscodeThemeInstaller.parsePassthm(fileURL: url) {
+                case .success(let map):
+                    parsedPassthmDigits = map
+                    passcodeStatus = "Выбран \(url.lastPathComponent) (\(map.count) цифр). Можешь применить сразу или открыть редактор."
+                    console.append("[Passcode] Pre-parsed \(map.count) digits: \(map.keys.sorted())")
+                case .failure(let err):
+                    parsedPassthmDigits = [:]
+                    passcodeStatus = err.localizedDescription
+                }
+            }
+        }
+        .sheet(isPresented: $showPassthmEditor) {
+            PassthmEditorSheet(
+                accent: accentColor,
+                fileName: pickedPassthmURL?.lastPathComponent ?? ".passthm",
+                rawDigits: parsedPassthmDigits
+            ) { transformedDigits in
+                showPassthmEditor = false
+                ensureConnected()
+                passcodeBusy = true
+                passcodeStatus = "Записываю отредактированный .passthm..."
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = PasscodeThemeInstaller.installDigitImages(transformedDigits, preserveOriginalSize: true) { line in
+                        DispatchQueue.main.async { console.append(line) }
+                    }
+                    DispatchQueue.main.async {
+                        passcodeBusy = false
+                        passcodeStatus = res.message
+                    }
+                }
             }
         }
         .sheet(isPresented: $showPasscodeEditor) {
@@ -1182,6 +1232,228 @@ struct PasscodePhotoEditorSheet: View {
             }
         }
         return result
+    }
+}
+
+// MARK: - Interactive .passthm Editor (Scale X/Y + Live Keypad Preview)
+
+struct PassthmEditorSheet: View {
+    let accent: Color
+    let fileName: String
+    let rawDigits: [Int: Data]
+    let onApply: ([Int: Data]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var scaleX: CGFloat = 1.0
+    @State private var scaleY: CGFloat = 1.0
+    @State private var lockAspect: Bool = true
+    @State private var circularCrop: Bool = false
+    @State private var showCircleGuides: Bool = true
+    @State private var decodedImages: [Int: UIImage] = [:]
+
+    private let layout: [(digit: Int, col: Int, row: Int)] = [
+        (1, 0, 0), (2, 1, 0), (3, 2, 0),
+        (4, 0, 1), (5, 1, 1), (6, 2, 1),
+        (7, 0, 2), (8, 1, 2), (9, 2, 2),
+        (0, 1, 3)
+    ]
+
+    private var screenScale: CGFloat { max(1.0, UIScreen.main.scale) }
+
+    // Real iOS keypad geometry in points for this device
+    private var realBtnD: CGFloat {
+        let w = UIScreen.main.bounds.width
+        if w >= 428 { return 84 }
+        if w >= 390 { return 78 }
+        return 75
+    }
+    private var realGapX: CGFloat { 24 }
+    private var realGapY: CGFloat { 18 }
+
+    private let previewScale: CGFloat = 0.80
+
+    private var canvasW: CGFloat { (realBtnD * 3 + realGapX * 2 + 28) * previewScale }
+    private var canvasH: CGFloat { (realBtnD * 4 + realGapY * 3 + 28) * previewScale }
+
+    private func centerFor(col: Int, row: Int) -> CGPoint {
+        let btn = realBtnD * previewScale
+        let gx = realGapX * previewScale
+        let gy = realGapY * previewScale
+        let totalW = btn * 3 + gx * 2
+        let totalH = btn * 4 + gy * 3
+        let startX = (canvasW - totalW) / 2 + btn / 2
+        let startY = (canvasH - totalH) / 2 + btn / 2
+        return CGPoint(
+            x: startX + CGFloat(col) * (btn + gx),
+            y: startY + CGFloat(row) * (btn + gy)
+        )
+    }
+
+    var body: some View {
+        ZStack {
+            VoidBackground()
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Редактор .passthm")
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .foregroundColor(Theme.text)
+                            Text(fileName)
+                                .font(.system(size: 12, design: .rounded))
+                                .foregroundColor(Theme.dim)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Закрыть") { dismiss() }
+                            .foregroundColor(Theme.dim)
+                    }
+                    .padding(.top, 14)
+
+                    // Live keypad preview matching real TelephonyUI-10 pixel-to-pt sizing
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(Color(white: 0.16))
+                            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.line, lineWidth: 1))
+
+                        // Draw button circle guides behind
+                        if showCircleGuides {
+                            ForEach(layout, id: \.digit) { item in
+                                let c = centerFor(col: item.col, row: item.row)
+                                Circle()
+                                    .fill(Color.white.opacity(0.10))
+                                    .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 1))
+                                    .frame(width: realBtnD * previewScale, height: realBtnD * previewScale)
+                                    .position(c)
+                            }
+                        }
+
+                        // Draw each digit PNG at its real scaled size centered on its button
+                        ForEach(layout, id: \.digit) { item in
+                            if let img = decodedImages[item.digit], let cg = img.cgImage {
+                                let c = centerFor(col: item.col, row: item.row)
+                                let btnPt = realBtnD * previewScale
+                                if circularCrop {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .scaleEffect(x: scaleX, y: scaleY)
+                                        .frame(width: btnPt, height: btnPt)
+                                        .clipShape(Circle())
+                                        .position(c)
+                                } else {
+                                    let wPt = (CGFloat(cg.width) / screenScale) * scaleX * previewScale
+                                    let hPt = (CGFloat(cg.height) / screenScale) * scaleY * previewScale
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .frame(width: wPt, height: hPt)
+                                        .position(c)
+                                }
+                            }
+                        }
+                    }
+                    .frame(width: canvasW, height: canvasH)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                    // Quick preset buttons
+                    HStack(spacing: 8) {
+                        let presets: [CGFloat] = [1.0, 1.08, 1.14, 1.20]
+                        ForEach(presets, id: \.self) { preset in
+                            Button("\(Int(round(preset * 100)))%") {
+                                scaleX = preset
+                                scaleY = preset
+                            }
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(abs(scaleX - preset) < 0.01 && abs(scaleY - preset) < 0.01 ? .black : Theme.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(abs(scaleX - preset) < 0.01 && abs(scaleY - preset) < 0.01 ? accent : Theme.cardHi)
+                            )
+                        }
+                        Spacer()
+                        Button("Сброс") {
+                            scaleX = 1.0
+                            scaleY = 1.0
+                            circularCrop = false
+                        }
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(accent)
+                    }
+
+                    // Scale controls
+                    VStack(spacing: 10) {
+                        Toggle("Связать ширину и высоту", isOn: $lockAspect)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Theme.text)
+                            .tint(accent)
+
+                        VStack(spacing: 2) {
+                            HStack {
+                                Text(lockAspect ? "Масштаб: \(Int(round(scaleX * 100)))%" : "Ширина (X): \(Int(round(scaleX * 100)))%")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(Theme.dim)
+                                Spacer()
+                            }
+                            Slider(value: Binding(
+                                get: { scaleX },
+                                set: { v in
+                                    scaleX = v
+                                    if lockAspect { scaleY = v }
+                                }
+                            ), in: 0.60...1.60)
+                            .tint(accent)
+                        }
+
+                        if !lockAspect {
+                            VStack(spacing: 2) {
+                                HStack {
+                                    Text("Высота (Y): \(Int(round(scaleY * 100)))%")
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(Theme.dim)
+                                    Spacer()
+                                }
+                                Slider(value: $scaleY, in: 0.60...1.60)
+                                    .tint(accent)
+                            }
+                        }
+
+                        Toggle("Обрезать по кругу", isOn: $circularCrop)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Theme.text)
+                            .tint(accent)
+
+                        Toggle("Показать контуры кружков", isOn: $showCircleGuides)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Theme.text)
+                            .tint(accent)
+                    }
+                    .voidCard(pad: 14)
+
+                    PrimaryButton(title: "Применить на пинкод", color: accent) {
+                        let out = PasscodeThemeInstaller.transformDigitImages(
+                            rawDigits,
+                            scaleX: scaleX,
+                            scaleY: scaleY,
+                            circularCrop: circularCrop
+                        )
+                        onApply(out)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+        }
+        .onAppear {
+            var map: [Int: UIImage] = [:]
+            for (d, data) in rawDigits {
+                if let img = UIImage(data: data) {
+                    map[d] = img
+                }
+            }
+            decodedImages = map
+        }
     }
 }
 

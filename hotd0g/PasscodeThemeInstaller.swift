@@ -214,34 +214,91 @@ enum PasscodeThemeInstaller {
             : "Не удалось записать файлы (см. лог)")
     }
 
-    static func installPassthm(fileURL: URL, log: (String) -> Void) -> (ok: Bool, replaced: Int, message: String) {
+    static func parsePassthm(fileURL: URL) -> Result<[Int: Data], Error> {
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
 
         guard let zipData = try? Data(contentsOf: fileURL) else {
-            return (false, 0, "Не удалось прочитать \(fileURL.lastPathComponent)")
+            return .failure(NSError(domain: "PasscodeTheme", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не удалось прочитать \(fileURL.lastPathComponent)"]))
         }
-        let entries: [ZipEntry]
         do {
-            entries = try SimpleZip.extractEntries(from: zipData)
+            let entries = try SimpleZip.extractEntries(from: zipData)
+            var pngMap: [Int: Data] = [:]
+            for e in entries where !e.isDirectory {
+                let lower = e.path.lowercased()
+                guard lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg"),
+                      let d = digitForFilename(e.path),
+                      pngMap[d] == nil else { continue }
+                pngMap[d] = e.data
+            }
+            if pngMap.isEmpty {
+                return .failure(NSError(domain: "PasscodeTheme", code: 2, userInfo: [NSLocalizedDescriptionKey: "В .passthm не найдено картинок цифр (0..9)"]))
+            }
+            return .success(pngMap)
         } catch {
-            return (false, 0, error.localizedDescription)
+            return .failure(error)
         }
+    }
 
-        var pngMap: [Int: Data] = [:]
-        for e in entries where !e.isDirectory {
-            let lower = e.path.lowercased()
-            guard lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg"),
-                  let d = digitForFilename(e.path),
-                  pngMap[d] == nil else { continue }
-            pngMap[d] = e.data
-        }
-        log("[Passcode] Parsed digits from .passthm: \(pngMap.keys.sorted())")
-        guard !pngMap.isEmpty else {
-            return (false, 0, "В .passthm не найдено картинок цифр (0..9)")
-        }
+    static func transformDigitImages(
+        _ pngMap: [Int: Data],
+        scaleX: CGFloat,
+        scaleY: CGFloat,
+        circularCrop: Bool
+    ) -> [Int: Data] {
+        let isIdentity = abs(scaleX - 1.0) < 0.005 && abs(scaleY - 1.0) < 0.005 && !circularCrop
+        if isIdentity { return pngMap }
 
-        return installDigitImages(pngMap, log: log)
+        let btnPx = CGFloat(defaultButtonPixelSize())
+        var out: [Int: Data] = [:]
+        for (digit, raw) in pngMap {
+            guard let img = UIImage(data: raw), let cg = img.cgImage else {
+                out[digit] = raw
+                continue
+            }
+            let srcW = CGFloat(cg.width)
+            let srcH = CGFloat(cg.height)
+            guard srcW > 0, srcH > 0 else {
+                out[digit] = raw
+                continue
+            }
+            let targetW = max(16, min(2048, round(srcW * scaleX)))
+            let targetH = max(16, min(2048, round(srcH * scaleY)))
+            let outSize = circularCrop ? CGSize(width: btnPx, height: btnPx) : CGSize(width: targetW, height: targetH)
+
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
+            let rendered = renderer.image { _ in
+                if circularCrop {
+                    let rect = CGRect(origin: .zero, size: outSize)
+                    UIBezierPath(ovalIn: rect).addClip()
+                    let fit = max(outSize.width / srcW, outSize.height / srcH)
+                    let drawW = srcW * fit * scaleX
+                    let drawH = srcH * fit * scaleY
+                    let drawX = (outSize.width - drawW) / 2.0
+                    let drawY = (outSize.height - drawH) / 2.0
+                    img.draw(in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+                } else {
+                    img.draw(in: CGRect(origin: .zero, size: outSize))
+                }
+            }
+            if let png = rendered.pngData() {
+                out[digit] = png
+            }
+        }
+        return out
+    }
+
+    static func installPassthm(fileURL: URL, log: (String) -> Void) -> (ok: Bool, replaced: Int, message: String) {
+        switch parsePassthm(fileURL: fileURL) {
+        case .failure(let err):
+            return (false, 0, err.localizedDescription)
+        case .success(let pngMap):
+            log("[Passcode] Parsed digits from .passthm: \(pngMap.keys.sorted())")
+            return installDigitImages(pngMap, preserveOriginalSize: true, log: log)
+        }
     }
 
     private static func isDirEntry(_ e: [AnyHashable: Any]) -> Bool {

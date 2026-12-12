@@ -112,41 +112,68 @@ enum SimpleZip {
 
 enum TendiesInstaller {
     static func findPosterBoardDescriptors(log: (String) -> Void) -> String? {
-        let appsRoot = "/private/var/mobile/Containers/Data/Application"
-        let grant = hd_photos_grant(appsRoot) as? [AnyHashable: Any] ?? [:]
-        let ok = grant["ok"] as? Bool ?? false
-        let resolved = grant["url"] as? String ?? ""
-        log("[PosterBoard] photos_grant Containers ok=\(ok) url=\(resolved)")
-        guard ok, !resolved.isEmpty else {
-            log("[PosterBoard] Failed to grant Containers: \(grant["error"] ?? "?")")
-            return nil
-        }
+        // 1. Fast & exact: search inode map for PRBPosterExtensionDataStore / CollectionsPoster
+        let prbHits = hd_search_inodes("PRBPosterExtensionDataStore") ?? []
+        log("[PosterBoard] inode search 'PRBPosterExtensionDataStore': \(prbHits.count) hits")
+        for h in prbHits.prefix(15) { log("   prb: \(h)") }
 
-        let entries = (hd_list(resolved) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
-        log("[PosterBoard] Scanning \(entries.count) app containers for com.apple.PosterBoard...")
-        var posterContainer: String?
+        let colHits = hd_search_inodes("CollectionsPoster") ?? []
+        log("[PosterBoard] inode search 'CollectionsPoster': \(colHits.count) hits")
+        for h in colHits.prefix(15) { log("   col: \(h)") }
 
-        for e in entries where (e["isDir"] as? Bool ?? false) {
-            let name = e["name"] as? String ?? ""
-            guard !name.isEmpty, name != ".", name != ".." else { continue }
-            let metaPath = resolved + "/" + name + "/.com.apple.mobile_container_manager.metadata.plist"
-            let pl = hd_read_plist(metaPath) as? [AnyHashable: Any] ?? [:]
-            if let dict = pl["plist"] as? [AnyHashable: Any],
-               let bid = dict["MCMMetadataIdentifier"] as? String,
-               bid == "com.apple.PosterBoard" {
-                posterContainer = resolved + "/" + name
-                log("[PosterBoard] FOUND container: \(posterContainer!)")
+        // Find the PRBPosterExtensionDataStore root from hits
+        var dataStorePath: String?
+        for h in (colHits + prbHits) {
+            let norm = h.hasPrefix("/private") ? h : "/private" + h
+            if let r = norm.range(of: "PRBPosterExtensionDataStore") {
+                dataStorePath = String(norm[..<r.upperBound])
                 break
             }
         }
 
-        guard let container = posterContainer else {
-            log("[PosterBoard] com.apple.PosterBoard container not found")
+        // Fallback: scan /private/var/mobile/Containers/Data/Application for PRBPosterExtensionDataStore
+        if dataStorePath == nil {
+            let appsRoot = "/private/var/mobile/Containers/Data/Application"
+            let grant = hd_photos_grant(appsRoot) as? [AnyHashable: Any] ?? [:]
+            if (grant["ok"] as? Bool ?? false), let resolved = grant["url"] as? String, !resolved.isEmpty {
+                let entries = (hd_list(resolved) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+                for e in entries where (e["isDir"] as? Bool ?? false) {
+                    let name = e["name"] as? String ?? ""
+                    guard !name.isEmpty, name != ".", name != ".." else { continue }
+                    let candidate = resolved + "/" + name + "/Library/Application Support/PRBPosterExtensionDataStore"
+                    let st = hd_status(candidate) as? [AnyHashable: Any] ?? [:]
+                    if st["exists"] as? Bool ?? false {
+                        dataStorePath = "/private/var/mobile/Containers/Data/Application/" + name + "/Library/Application Support/PRBPosterExtensionDataStore"
+                        log("[PosterBoard] Found via directory scan: \(dataStorePath!)")
+                        break
+                    }
+                }
+            }
+        }
+
+        guard let dsCanonical = dataStorePath else {
+            log("[PosterBoard] PRBPosterExtensionDataStore not found anywhere")
             return nil
         }
 
-        let dataStore = container + "/Library/Application Support/PRBPosterExtensionDataStore"
-        let dsEntries = (hd_list(dataStore) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+        // Grant RW access to PRBPosterExtensionDataStore (photos_grant for Containers, fid_grant for Library)
+        var grantedDS = ""
+        if dsCanonical.hasPrefix("/private/var/mobile/Containers") {
+            let g = hd_photos_grant(dsCanonical) as? [AnyHashable: Any] ?? [:]
+            log("[PosterBoard] photos_grant \(dsCanonical) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
+            if g["ok"] as? Bool ?? false { grantedDS = g["url"] as? String ?? "" }
+        } else {
+            let g = hd_fid_grant(dsCanonical) as? [AnyHashable: Any] ?? [:]
+            log("[PosterBoard] fid_grant \(dsCanonical) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
+            if g["ok"] as? Bool ?? false { grantedDS = g["resolved"] as? String ?? "" }
+        }
+
+        guard !grantedDS.isEmpty else {
+            log("[PosterBoard] Failed to grant access to \(dsCanonical)")
+            return nil
+        }
+
+        let dsEntries = (hd_list(grantedDS) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
         let versions = dsEntries
             .filter { $0["isDir"] as? Bool ?? false }
             .compactMap { $0["name"] as? String }
@@ -159,7 +186,7 @@ enum TendiesInstaller {
             return nil
         }
 
-        let descriptors = dataStore + "/" + latestVer + "/Extensions/com.apple.WallpaperKit.CollectionsPoster/descriptors"
+        let descriptors = grantedDS + "/" + latestVer + "/Extensions/com.apple.WallpaperKit.CollectionsPoster/descriptors"
         _ = hd_mkdir(descriptors)
         let st = hd_status(descriptors) as? [AnyHashable: Any] ?? [:]
         log("[PosterBoard] descriptors path: \(descriptors) W_OK=\(st["writable"] as? Bool ?? false)")

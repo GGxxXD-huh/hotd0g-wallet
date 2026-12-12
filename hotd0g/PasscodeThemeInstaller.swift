@@ -8,43 +8,60 @@ struct PasscodeScanResult {
 
 enum PasscodeThemeInstaller {
     static func scanTelephonyUI(log: (String) -> Void) -> PasscodeScanResult? {
-        // First search the full 68k inode map for any TelephonyUI or cpbitmap paths!
         let telHits = hd_search_inodes("TelephonyUI") ?? []
         log("[Passcode] inode search 'TelephonyUI': \(telHits.count) hits")
-        for h in telHits.prefix(15) { log("   hit: \(h)") }
 
-        let cpHits = hd_search_inodes("cpbitmap") ?? []
-        log("[Passcode] inode search 'cpbitmap': \(cpHits.count) hits")
-        for h in cpHits.prefix(15) { log("   cp: \(h)") }
-
-        var candidates = telHits.filter { !$0.hasSuffix(".cpbitmap") }
-        candidates.append(contentsOf: [
-            "/private/var/mobile/Library/Caches/TelephonyUI-9",
-            "/private/var/mobile/Library/Caches/TelephonyUI-10",
-            "/private/var/mobile/Library/Caches/TelephonyUI-8",
-            "/private/var/mobile/Library/Caches/TelephonyUI-7",
-            "/private/var/mobile/Library/Caches/TelephonyUI-11"
-        ])
+        // Collect unique TelephonyUI-* directories (normalize /var -> /private/var)
+        var dirs: [String] = []
         var seen = Set<String>()
-        for path in candidates where seen.insert(path).inserted {
-            let g = hd_fid_grant(path) as? [AnyHashable: Any] ?? [:]
-            let ok = g["ok"] as? Bool ?? false
-            let resolved = g["resolved"] as? String ?? ""
-            log("[Passcode] probe \(path) -> ok=\(ok) token=\(g["tokenClass"] ?? "none")")
-            if ok, !resolved.isEmpty {
-                let entries = (hd_list(resolved) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
-                let cpFiles = entries
-                    .filter { !($0["isDir"] as? Bool ?? false) }
-                    .compactMap { $0["name"] as? String }
-                    .filter { $0.lowercased().hasSuffix(".cpbitmap") }
-                    .sorted()
-                if !cpFiles.isEmpty {
-                    log("[Passcode] FOUND \(resolved) with \(cpFiles.count) .cpbitmap files")
-                    return PasscodeScanResult(dirPath: resolved, files: cpFiles)
-                }
+        for h in telHits {
+            let norm = h.hasPrefix("/private") ? h : "/private" + h
+            let dir: String
+            if norm.lowercased().hasSuffix(".png") || norm.lowercased().hasSuffix(".cpbitmap") {
+                dir = (norm as NSString).deletingLastPathComponent
+            } else {
+                dir = norm
+            }
+            if seen.insert(dir).inserted {
+                dirs.append(dir)
             }
         }
-        log("[Passcode] No TelephonyUI-* cache directory found on this iOS build")
+        for fallback in [
+            "/private/var/mobile/Library/Caches/TelephonyUI-10",
+            "/private/var/mobile/Library/Caches/TelephonyUI-9",
+            "/private/var/mobile/Library/Caches/TelephonyUI-8"
+        ] {
+            if seen.insert(fallback).inserted { dirs.append(fallback) }
+        }
+
+        for dir in dirs {
+            var resolved = ""
+            if dir.hasPrefix("/private/var/mobile/Containers") {
+                let g = hd_photos_grant(dir) as? [AnyHashable: Any] ?? [:]
+                log("[Passcode] photos_grant \(dir) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
+                if g["ok"] as? Bool ?? false { resolved = g["url"] as? String ?? "" }
+            } else {
+                let g = hd_fid_grant(dir) as? [AnyHashable: Any] ?? [:]
+                log("[Passcode] fid_grant \(dir) -> ok=\(g["ok"] ?? false) token=\(g["tokenClass"] ?? "none")")
+                if g["ok"] as? Bool ?? false { resolved = g["resolved"] as? String ?? "" }
+            }
+
+            guard !resolved.isEmpty else { continue }
+            let entries = (hd_list(resolved) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
+            let imgFiles = entries
+                .filter { !($0["isDir"] as? Bool ?? false) }
+                .compactMap { $0["name"] as? String }
+                .filter {
+                    let l = $0.lowercased()
+                    return l.hasSuffix(".png") || l.hasSuffix(".cpbitmap")
+                }
+                .sorted()
+            if !imgFiles.isEmpty {
+                log("[Passcode] FOUND \(resolved) with \(imgFiles.count) button files: \(imgFiles.prefix(5).joined(separator: ", "))")
+                return PasscodeScanResult(dirPath: resolved, files: imgFiles)
+            }
+        }
+        log("[Passcode] No writable TelephonyUI-* directory found")
         return nil
     }
 
@@ -57,7 +74,6 @@ enum PasscodeThemeInstaller {
 
     private static func digitForFilename(_ name: String) -> Int? {
         let base = (name as NSString).lastPathComponent.lowercased()
-        // Matches: "0.png", "en-0---white.cpbitmap", "en-0---white.png", "0-big.png", "ru-0---white.cpbitmap"
         if let first = base.first, let d = Int(String(first)), d >= 0 && d <= 9 {
             return d
         }
@@ -68,6 +84,17 @@ enum PasscodeThemeInstaller {
             }
         }
         return nil
+    }
+
+    private static func parsePNGSize(_ data: Data) -> (Int, Int) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 24,
+              bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 else {
+            return (0, 0)
+        }
+        let w = (Int(bytes[16]) << 24) | (Int(bytes[17]) << 16) | (Int(bytes[18]) << 8) | Int(bytes[19])
+        let h = (Int(bytes[20]) << 24) | (Int(bytes[21]) << 16) | (Int(bytes[22]) << 8) | Int(bytes[23])
+        return (w, h)
     }
 
     private static func renderResizedPNG(_ data: Data, width: Int, height: Int) -> Data? {
@@ -106,23 +133,23 @@ enum PasscodeThemeInstaller {
         log("[Passcode] Parsed \(entries.count) entries from .passthm")
 
         guard let scan = scanTelephonyUI(log: log), !scan.files.isEmpty else {
-            return (false, 0, "На этой iOS папка TelephonyUI-* не найдена (см. лог)")
+            return (false, 0, "Папка TelephonyUI-* не найдена (см. лог)")
         }
 
-        // Map digit (0..9) -> (isCPBitmap, Data)
-        var themeMap: [Int: (Bool, Data)] = [:]
+        // Map digit (0..9) -> Data (prefer PNG for PNG targets, CPBitmap if needed)
+        var pngMap: [Int: Data] = [:]
+        var cpMap: [Int: Data] = [:]
         for e in entries where !e.isDirectory {
             let lower = e.path.lowercased()
-            if lower.hasSuffix(".cpbitmap"), let d = digitForFilename(e.path) {
-                themeMap[d] = (true, e.data)
-            } else if (lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")),
-                      let d = digitForFilename(e.path),
-                      themeMap[d] == nil {
-                themeMap[d] = (false, e.data)
+            guard let d = digitForFilename(e.path) else { continue }
+            if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") {
+                if pngMap[d] == nil { pngMap[d] = e.data }
+            } else if lower.hasSuffix(".cpbitmap") {
+                if cpMap[d] == nil { cpMap[d] = e.data }
             }
         }
-        log("[Passcode] Mapped \(themeMap.count) digit assets from .passthm: \(themeMap.keys.sorted())")
-        guard !themeMap.isEmpty else {
+        log("[Passcode] Theme digits: PNG=\(pngMap.keys.sorted()) CPBitmap=\(cpMap.keys.sorted())")
+        guard !pngMap.isEmpty || !cpMap.isEmpty else {
             return (false, 0, "В .passthm не найдено картинок цифр (0..9)")
         }
 
@@ -130,37 +157,46 @@ enum PasscodeThemeInstaller {
         var replaced = 0
 
         for fname in scan.files {
-            guard let digit = digitForFilename(fname), let (isCP, rawData) = themeMap[digit] else { continue }
+            guard let digit = digitForFilename(fname) else { continue }
             let targetPath = scan.dirPath + "/" + fname
+            let targetIsPNG = fname.lowercased().hasSuffix(".png")
 
             // Backup original once
             let bURL = bDir.appendingPathComponent(fname)
-            if !FileManager.default.fileExists(atPath: bURL.path) {
-                let rd = hd_read(targetPath, 0, 10_000_000) as? [AnyHashable: Any] ?? [:]
-                if let orig = rd["data"] as? Data {
+            var origData: Data?
+            let rd = hd_read(targetPath, 0, 10_000_000) as? [AnyHashable: Any] ?? [:]
+            if let orig = rd["data"] as? Data {
+                origData = orig
+                if !FileManager.default.fileExists(atPath: bURL.path) {
                     try? orig.write(to: bURL)
                     log("[Passcode] Backed up \(fname) (\(orig.count) B)")
                 }
             }
 
             let finalData: Data
-            if isCP {
-                finalData = rawData
+            if targetIsPNG {
+                guard let srcImg = pngMap[digit] else { continue }
+                var w = 225, h = 225
+                if let orig = origData {
+                    let (ow, oh) = parsePNGSize(orig)
+                    if ow > 0 && oh > 0 { w = ow; h = oh }
+                }
+                guard let resized = renderResizedPNG(srcImg, width: w, height: h) else { continue }
+                finalData = resized
             } else {
-                // Detect target cpbitmap dimensions
-                let sz = hd_cpbitmap_size(targetPath) as? [AnyHashable: Any] ?? [:]
-                let w = (sz["width"] as? Int ?? 0) > 0 ? (sz["width"] as! Int) : 225
-                let h = (sz["height"] as? Int ?? 0) > 0 ? (sz["height"] as! Int) : 225
-                guard let resizedPNG = renderResizedPNG(rawData, width: w, height: h) else {
-                    log("[Passcode] Failed to resize image for digit \(digit)")
+                if let cp = cpMap[digit] {
+                    finalData = cp
+                } else if let srcImg = pngMap[digit] {
+                    let sz = hd_cpbitmap_size(targetPath) as? [AnyHashable: Any] ?? [:]
+                    let w = (sz["width"] as? Int ?? 0) > 0 ? (sz["width"] as! Int) : 225
+                    let h = (sz["height"] as? Int ?? 0) > 0 ? (sz["height"] as! Int) : 225
+                    guard let resized = renderResizedPNG(srcImg, width: w, height: h) else { continue }
+                    let conv = hd_png_to_cpbitmap(resized) as? [AnyHashable: Any] ?? [:]
+                    guard (conv["ok"] as? Bool ?? false), let cp = conv["data"] as? Data else { continue }
+                    finalData = cp
+                } else {
                     continue
                 }
-                let conv = hd_png_to_cpbitmap(resizedPNG) as? [AnyHashable: Any] ?? [:]
-                guard (conv["ok"] as? Bool ?? false), let cp = conv["data"] as? Data else {
-                    log("[Passcode] CPBitmap convert failed for \(fname): \(conv["error"] ?? "?")")
-                    continue
-                }
-                finalData = cp
             }
 
             let wr = hd_write(targetPath, finalData) as? [AnyHashable: Any] ?? [:]
@@ -187,7 +223,7 @@ enum PasscodeThemeInstaller {
             let wr = hd_write(scan.dirPath + "/" + fname, orig) as? [AnyHashable: Any] ?? [:]
             if wr["ok"] as? Bool ?? false { restored += 1 }
         }
-        log("[Passcode] Restored \(restored) original .cpbitmap files")
+        log("[Passcode] Restored \(restored) original button files")
         return restored > 0 ? "Откачено \(restored) кнопок! Перезагрузи iPhone." : "Бэкапов пока нет"
     }
 }

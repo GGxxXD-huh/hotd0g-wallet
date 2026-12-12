@@ -160,7 +160,7 @@ enum PasscodeThemeInstaller {
         return out.pngData()
     }
 
-    static func installDigitImages(_ pngMap: [Int: Data], log: (String) -> Void) -> (ok: Bool, replaced: Int, message: String) {
+    static func installDigitImages(_ pngMap: [Int: Data], preserveOriginalSize: Bool = true, log: (String) -> Void) -> (ok: Bool, replaced: Int, message: String) {
         let targetDirs = collectTargetDirs(log: log)
         guard !targetDirs.isEmpty else {
             return (false, 0, "Не удалось открыть папку TelephonyUI-10 (см. лог)")
@@ -169,11 +169,11 @@ enum PasscodeThemeInstaller {
         let btnSize = detectButtonSize(in: targetDirs, log: log)
         let bDir = backupDir()
         var totalWritten = 0
-        let locales = ["ru", "en", "other"]
+        let locales = ["ru", "en", "be", "other"]
         let variants = ["white.png", "white-bold.png"]
 
         for dir in targetDirs {
-            log("[Passcode] Writing \(btnSize)x\(btnSize) buttons to \(dir) ...")
+            log("[Passcode] Writing to \(dir) (preserveOriginal=\(preserveOriginalSize)) ...")
             let existing = (hd_list(dir) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
             for e in existing where !isDirEntry(e) {
                 let name = e["name"] as? String ?? ""
@@ -186,12 +186,20 @@ enum PasscodeThemeInstaller {
             }
 
             for (digit, rawImg) in pngMap {
-                guard let suffix = digitSuffixes[digit],
-                      let resized = renderCircularButtonPNG(rawImg, size: btnSize) else { continue }
+                guard let suffix = digitSuffixes[digit] else { continue }
+                let outData: Data?
+                if preserveOriginalSize {
+                    // Keep original PNG bytes intact (oversized / seamless .passthm stays seamless!)
+                    let isPNG = rawImg.count >= 8 && rawImg[0] == 0x89 && rawImg[1] == 0x50 && rawImg[2] == 0x4E && rawImg[3] == 0x47
+                    outData = isPNG ? rawImg : UIImage(data: rawImg)?.pngData()
+                } else {
+                    outData = renderCircularButtonPNG(rawImg, size: btnSize)
+                }
+                guard let finalPNG = outData else { continue }
                 for loc in locales {
                     for v in variants {
                         let fname = "\(loc)-\(suffix)\(v)"
-                        let wr = hd_write(dir + "/" + fname, resized) as? [AnyHashable: Any] ?? [:]
+                        let wr = hd_write(dir + "/" + fname, finalPNG) as? [AnyHashable: Any] ?? [:]
                         if wr["ok"] as? Bool ?? false {
                             totalWritten += 1
                         }
@@ -200,9 +208,9 @@ enum PasscodeThemeInstaller {
             }
         }
 
-        log("[Passcode] Total PNG files written: \(totalWritten) (\(btnSize)x\(btnSize))")
+        log("[Passcode] Total PNG files written: \(totalWritten)")
         return (totalWritten > 0, totalWritten, totalWritten > 0
-            ? "Записано \(totalWritten) файлов (\(btnSize)×\(btnSize)px)! Перезагрузи iPhone."
+            ? "Записано \(totalWritten) файлов в TelephonyUI-10! Перезагрузи iPhone."
             : "Не удалось записать файлы (см. лог)")
     }
 

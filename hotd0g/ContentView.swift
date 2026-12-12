@@ -982,6 +982,7 @@ struct PasscodePhotoEditorSheet: View {
     @State private var scale: CGFloat = 1.0
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
+    @State private var seamlessMode: Bool = true
 
     // Canvas geometry in points (matches iOS lockscreen keypad proportions: 3 cols x 4 rows)
     private let canvasW: CGFloat = 276
@@ -1065,18 +1066,26 @@ struct PasscodePhotoEditorSheet: View {
                             .padding(24)
                     }
 
-                    // Dimmed mask outside the 10 keypad circles
+                    // Mask outside keypad buttons (circles or seamless full tiles)
                     Canvas { ctx, size in
                         var mask = Path(CGRect(origin: .zero, size: size))
+                        let tileW = seamlessMode ? (btnD + gapX) : btnD
+                        let tileH = seamlessMode ? (btnD + gapY) : btnD
                         for item in layout {
                             let c = centerFor(col: item.col, row: item.row)
-                            mask.addEllipse(in: CGRect(x: c.x - btnD/2, y: c.y - btnD/2, width: btnD, height: btnD))
+                            let r = CGRect(x: c.x - tileW/2, y: c.y - tileH/2, width: tileW, height: tileH)
+                            if seamlessMode {
+                                mask.addRect(r)
+                            } else {
+                                mask.addEllipse(in: r)
+                            }
                         }
                         ctx.fill(mask, with: .color(Color.black.opacity(0.62)), style: FillStyle(eoFill: true))
                         for item in layout {
                             let c = centerFor(col: item.col, row: item.row)
-                            let circle = Path(ellipseIn: CGRect(x: c.x - btnD/2, y: c.y - btnD/2, width: btnD, height: btnD))
-                            ctx.stroke(circle, with: .color(Color.white.opacity(0.45)), lineWidth: 1.2)
+                            let r = CGRect(x: c.x - tileW/2, y: c.y - tileH/2, width: tileW, height: tileH)
+                            let p = seamlessMode ? Path(r) : Path(ellipseIn: r)
+                            ctx.stroke(p, with: .color(Color.white.opacity(0.45)), lineWidth: 1.2)
                         }
                     }
                     .allowsHitTesting(false)
@@ -1099,6 +1108,10 @@ struct PasscodePhotoEditorSheet: View {
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                         }
                         Slider(value: $scale, in: 0.6...3.0)
+                            .tint(accent)
+                        Toggle("Сплошная (без круглой обрезки)", isOn: $seamlessMode)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Theme.text)
                             .tint(accent)
                     }
                 }
@@ -1150,14 +1163,18 @@ struct PasscodePhotoEditorSheet: View {
         }
 
         var result: [Int: Data] = [:]
-        let btnSize = CGSize(width: outPx, height: outPx)
+        let tileW = (seamlessMode ? (btnD + gapX) : btnD) * pxPerPt
+        let tileH = (seamlessMode ? (btnD + gapY) : btnD) * pxPerPt
+        let tileSize = CGSize(width: tileW, height: tileH)
         for item in layout {
             let c = centerFor(col: item.col, row: item.row)
-            let cropX = (c.x - btnD/2) * pxPerPt
-            let cropY = (c.y - btnD/2) * pxPerPt
-            let btnRenderer = UIGraphicsImageRenderer(size: btnSize, format: fmt)
+            let cropX = c.x * pxPerPt - tileW / 2
+            let cropY = c.y * pxPerPt - tileH / 2
+            let btnRenderer = UIGraphicsImageRenderer(size: tileSize, format: fmt)
             let btnImg = btnRenderer.image { _ in
-                UIBezierPath(ovalIn: CGRect(origin: .zero, size: btnSize)).addClip()
+                if !seamlessMode {
+                    UIBezierPath(ovalIn: CGRect(origin: .zero, size: tileSize)).addClip()
+                }
                 fullCanvas.draw(at: CGPoint(x: -cropX, y: -cropY))
             }
             if let png = btnImg.pngData() {

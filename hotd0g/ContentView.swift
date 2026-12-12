@@ -545,6 +545,27 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
                     .voidCard()
 
+                    SectionLabel("Автор")
+                    Link(destination: URL(string: "https://t.me/porvytuz")!) {
+                        HStack(spacing: 12) {
+                            RoundIcon(name: "paperplane.fill")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("gg")
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .foregroundColor(Theme.text)
+                                Text("@porvytuz • Telegram")
+                                    .font(.system(size: 12.5, design: .rounded))
+                                    .foregroundColor(accentColor)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(Theme.dim)
+                        }
+                        .voidCard(pad: 14)
+                    }
+                    .buttonStyle(PressScale())
+
                     SectionLabel("Лог (Documents/hotd0g_wallet.log)")
                     VStack(spacing: 10) {
                         ScrollView {

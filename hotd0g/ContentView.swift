@@ -37,7 +37,7 @@ final class ConsoleModel: ObservableObject {
         started = true
         try? "".write(to: logURL, atomically: true, encoding: .utf8)
         hd_set_logger { [weak self] line in
-            DispatchQueue.main.async { self?.append(line) }
+            DispatchQueue.main.async { self?.append(line ?? "") }
         }
         append("Log file: \(logURL.path)")
     }

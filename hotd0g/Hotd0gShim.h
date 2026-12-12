@@ -43,6 +43,7 @@ NSDictionary *hd_read_plist(NSString *path);
 NSDictionary *hd_open_app(NSString *bundleID);
 NSDictionary *hd_png_to_cpbitmap(NSData *pngData);
 NSDictionary *hd_cpbitmap_size(NSString *path);
+NSArray<NSString *> *hd_search_inodes(NSString *substr);
 
 NSDictionary *hd_identity(void);
 

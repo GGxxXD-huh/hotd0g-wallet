@@ -1413,4 +1413,19 @@ NSDictionary *hd_cpbitmap_size(NSString *path) {
     return @{ @"ok": @YES, @"width": @(w), @"height": @(h) };
 }
 
+NSArray<NSString *> *hd_search_inodes(NSString *substr) {
+    if (!substr.length) return @[];
+    if (!gProxy) hd_connect();
+    NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    for (NSString *p in map) {
+        if ([p rangeOfString:substr options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [hits addObject:p];
+            if (hits.count >= 40) break;
+        }
+    }
+    [hits sortUsingSelector:@selector(compare:)];
+    return hits;
+}
+
 

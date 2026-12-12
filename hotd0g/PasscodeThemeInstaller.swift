@@ -8,14 +8,25 @@ struct PasscodeScanResult {
 
 enum PasscodeThemeInstaller {
     static func scanTelephonyUI(log: (String) -> Void) -> PasscodeScanResult? {
-        let candidates = [
+        // First search the full 68k inode map for any TelephonyUI or cpbitmap paths!
+        let telHits = hd_search_inodes("TelephonyUI") ?? []
+        log("[Passcode] inode search 'TelephonyUI': \(telHits.count) hits")
+        for h in telHits.prefix(15) { log("   hit: \(h)") }
+
+        let cpHits = hd_search_inodes("cpbitmap") ?? []
+        log("[Passcode] inode search 'cpbitmap': \(cpHits.count) hits")
+        for h in cpHits.prefix(15) { log("   cp: \(h)") }
+
+        var candidates = telHits.filter { !$0.hasSuffix(".cpbitmap") }
+        candidates.append(contentsOf: [
             "/private/var/mobile/Library/Caches/TelephonyUI-9",
             "/private/var/mobile/Library/Caches/TelephonyUI-10",
             "/private/var/mobile/Library/Caches/TelephonyUI-8",
             "/private/var/mobile/Library/Caches/TelephonyUI-7",
             "/private/var/mobile/Library/Caches/TelephonyUI-11"
-        ]
-        for path in candidates {
+        ])
+        var seen = Set<String>()
+        for path in candidates where seen.insert(path).inserted {
             let g = hd_fid_grant(path) as? [AnyHashable: Any] ?? [:]
             let ok = g["ok"] as? Bool ?? false
             let resolved = g["resolved"] as? String ?? ""
@@ -27,8 +38,10 @@ enum PasscodeThemeInstaller {
                     .compactMap { $0["name"] as? String }
                     .filter { $0.lowercased().hasSuffix(".cpbitmap") }
                     .sorted()
-                log("[Passcode] FOUND \(resolved) with \(cpFiles.count) .cpbitmap files")
-                return PasscodeScanResult(dirPath: resolved, files: cpFiles)
+                if !cpFiles.isEmpty {
+                    log("[Passcode] FOUND \(resolved) with \(cpFiles.count) .cpbitmap files")
+                    return PasscodeScanResult(dirPath: resolved, files: cpFiles)
+                }
             }
         }
         log("[Passcode] No TelephonyUI-* cache directory found on this iOS build")

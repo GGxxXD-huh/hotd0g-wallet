@@ -134,20 +134,11 @@ struct ContentView: View {
         .onChange(of: pickedItem) { _, newItem in
             loadPickedPhoto(newItem)
         }
-        .fileImporter(
-            isPresented: $showTendiesImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    pickedTendiesURL = url
-                    tendiesStatus = "Выбран файл: \(url.lastPathComponent)"
-                    console.append("[Tendies] Selected \(url.lastPathComponent)")
-                }
-            case .failure(let err):
-                tendiesStatus = "Ошибка выбора файла: \(err.localizedDescription)"
+        .sheet(isPresented: $showTendiesImporter) {
+            DocumentPicker { url in
+                pickedTendiesURL = url
+                tendiesStatus = "Выбран файл: \(url.lastPathComponent)"
+                console.append("[Tendies] Selected \(url.lastPathComponent) -> \(url.path)")
             }
         }
         .sheet(isPresented: $showPosterSheet) {
@@ -472,20 +463,11 @@ struct ContentView: View {
                 .padding(.bottom, 28)
             }
         }
-        .fileImporter(
-            isPresented: $showPassthmImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    pickedPassthmURL = url
-                    passcodeStatus = "Выбран файл: \(url.lastPathComponent)"
-                    console.append("[Passcode] Selected \(url.lastPathComponent)")
-                }
-            case .failure(let err):
-                passcodeStatus = "Ошибка выбора файла: \(err.localizedDescription)"
+        .sheet(isPresented: $showPassthmImporter) {
+            DocumentPicker { url in
+                pickedPassthmURL = url
+                passcodeStatus = "Выбран файл: \(url.lastPathComponent)"
+                console.append("[Passcode] Selected \(url.lastPathComponent) -> \(url.path)")
             }
         }
     }
@@ -955,6 +937,33 @@ struct PosterBoardGuideSheet: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
+        }
+    }
+}
+
+// MARK: - Native UIKit DocumentPicker (always allows .tendies / .passthm / any file)
+
+struct DocumentPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                DispatchQueue.main.async { self.onPick(url) }
+            }
         }
     }
 }

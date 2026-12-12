@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/hotd0g.app Payload/
-          cat << 'EOF' > Payload/hotd0g.app/archived-expanded-entitlements.xcent
+          cat << 'EOF' > entitlements.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -39,6 +39,9 @@ jobs:
           </dict>
           </plist>
           EOF
+          cp entitlements.plist Payload/hotd0g.app/archived-expanded-entitlements.xcent
+          codesign --force --sign - --entitlements entitlements.plist Payload/hotd0g.app
+          codesign -d --entitlements - Payload/hotd0g.app
           zip -qry hotd0g-wallet.ipa Payload
           ls -lh hotd0g-wallet.ipa
 

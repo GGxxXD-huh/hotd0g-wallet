@@ -193,6 +193,30 @@ enum TendiesInstaller {
         return descriptors
     }
 
+    // Valid NSKeyedArchiver bplist for PRPosterRenderingConfiguration(depthEffectDisabled: false, parallaxEnabled: false)
+    private static let depthEnabledRenderingConfigB64 =
+        "YnBsaXN0MDDUAQIDBAUGBwpZJGFyY2hpdmVyWCR2ZXJzaW9uVCR0b3BYJG9iamVjdHNfEA9OU0tleWVkQXJjaGl2ZXISAAGGoNEICVRyb290gAGjCwwSVSRudWxs0w0ODxAREVYkY2xhc3NfEBNkZXB0aEVmZmVjdERpc2FibGVkXxAPcGFyYWxsYXhFbmFibGVkgAII0hMUFRZYJGNsYXNzZXNaJGNsYXNzbmFtZaIWF18QHlBSUG9zdGVyUmVuZGVyaW5nQ29uZmlndXJhdGlvblhOU09iamVjdAgRGyQpMkRJTFFTV11ka4GTlZabpK+y0wAAAAAAAAEBAAAAAAAAABgAAAAAAAAAAAAAAAAAAADc"
+
+    private static func refreshPosterBoardPreferences(fromDescriptorsPath descriptors: String, log: (String) -> Void) {
+        // Walk back from .../Library/Application Support/PRBPosterExtensionDataStore/... to .../Library/Preferences
+        guard let r = descriptors.range(of: "/Library/Application Support/PRBPosterExtensionDataStore") else { return }
+        let containerRoot = String(descriptors[..<r.lowerBound])
+        let prefsDir = containerRoot + "/Library/Preferences"
+        _ = hd_mkdir(prefsDir)
+        let prefsPath = prefsDir + "/com.apple.PosterBoard.unprotectedUserDefaults.plist"
+
+        var dict: [String: Any] = [:]
+        if let res = hd_read_plist(prefsPath) as? [AnyHashable: Any],
+           let existing = res["plist"] as? [String: Any] {
+            dict = existing
+        }
+        dict["PBF_LOCALE_DID_CHANGE"] = true
+        if let plistData = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) {
+            let wr = hd_write(prefsPath, plistData) as? [AnyHashable: Any] ?? [:]
+            log("[PosterBoard] Updated unprotectedUserDefaults (PBF_LOCALE_DID_CHANGE=true): ok=\(wr["ok"] ?? false)")
+        }
+    }
+
     static func installTendies(fileURL: URL, log: (String) -> Void) -> (ok: Bool, filesWritten: Int, message: String) {
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
@@ -221,6 +245,7 @@ enum TendiesInstaller {
         let folderName = UUID().uuidString.uppercased()
         let hasDescriptorWrapper = entries.contains { $0.path.lowercased().contains("descriptors/") }
         var written = 0
+        var touchedVersionDirs = Set<String>()
 
         for entry in entries {
             var rel = entry.path
@@ -234,6 +259,15 @@ enum TendiesInstaller {
             // If archive has files at root without a UUID subfolder, wrap in a new UUID folder
             let targetRel = rel.contains("/") ? rel : "\(folderName)/\(rel)"
             let destPath = descriptorsRoot + "/" + targetRel
+
+            // Track versions/<N> folders so we can inject renderingConfiguration.plist (depthEffectDisabled=false)
+            if let vRange = destPath.range(of: "/versions/") {
+                let after = destPath[vRange.upperBound...]
+                if let slash = after.firstIndex(of: "/") {
+                    let verDir = String(destPath[..<slash])
+                    touchedVersionDirs.insert(verDir)
+                }
+            }
 
             if entry.isDirectory {
                 _ = hd_mkdir(destPath)
@@ -249,7 +283,19 @@ enum TendiesInstaller {
             }
         }
 
-        log("[Tendies] Installed \(written) files into \(descriptorsRoot)")
-        return (written > 0, written, written > 0 ? "Записано \(written) файлов в PosterBoard!" : "Файлы не записались (см. лог)")
+        // Inject renderingConfiguration.plist with depthEffectDisabled = false into each descriptor version folder
+        if let rcData = Data(base64Encoded: depthEnabledRenderingConfigB64) {
+            for verDir in touchedVersionDirs {
+                let rcPath = verDir + "/com.apple.posterkit.provider.instance.renderingConfiguration.plist"
+                let wr = hd_write(rcPath, rcData) as? [AnyHashable: Any] ?? [:]
+                log("[Tendies] Depth config -> \(rcPath): ok=\(wr["ok"] ?? false)")
+            }
+        }
+
+        // Force PosterBoard to reload descriptors & depth metadata
+        refreshPosterBoardPreferences(fromDescriptorsPath: descriptorsRoot, log: log)
+
+        log("[Tendies] Installed \(written) files into \(descriptorsRoot) (depth configs: \(touchedVersionDirs.count))")
+        return (written > 0, written, written > 0 ? "Записано \(written) файлов + Depth Effect включён!" : "Файлы не записались (см. лог)")
     }
 }

@@ -269,42 +269,14 @@ struct ContentView: View {
                             }
 
                             Button {
-                                applyAppleCashShimmerToSelectedCard()
+                                restoreSelectedCard()
                             } label: {
-                                HStack {
-                                    Image(systemName: "sparkles")
-                                    Text("Добавить перелив Apple Cash (PBR)")
-                                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
-                                .foregroundColor(accentColor)
+                                Text("Откатить оригинал из бэкапа")
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundColor(Theme.bad)
+                                    .padding(.vertical, 6)
                             }
                             .buttonStyle(PressScale())
-                            .disabled(selectedCard == nil)
-
-                            HStack(spacing: 16) {
-                                Button {
-                                    removeShimmerFromSelectedCard()
-                                } label: {
-                                    Text("Убрать перелив")
-                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                        .foregroundColor(Theme.dim)
-                                        .padding(.vertical, 6)
-                                }
-                                .buttonStyle(PressScale())
-
-                                Button {
-                                    restoreSelectedCard()
-                                } label: {
-                                    Text("Откатить оригинал")
-                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                        .foregroundColor(Theme.bad)
-                                        .padding(.vertical, 6)
-                                }
-                                .buttonStyle(PressScale())
-                            }
                         }
                         .voidCard()
                     }
@@ -855,76 +827,6 @@ struct ContentView: View {
         loadCurrentCardPreview()
         walletBanner = "Обновлено слоёв: \(okCount)/\(backgroundAssets.count). Перезагрузи iPhone!"
         console.append("[Wallet] Applied \(okCount) layers to \(card.title)")
-    }
-
-    private func applyAppleCashShimmerToSelectedCard() {
-        guard let targetCard = selectedCard else { return }
-        // Find Apple Cash (or any card that already has metalness@3x.png and normal@3x.png)
-        guard let sourceCard = cards.first(where: { card in
-            card.assets.contains(where: { $0.name == "metalness@3x.png" }) &&
-            card.assets.contains(where: { $0.name == "normal@3x.png" })
-        }) else {
-            walletBanner = "Карта Apple Cash с metalness/normal не найдена"
-            console.append("[PBR] No source card with metalness@3x.png + normal@3x.png found")
-            return
-        }
-        guard sourceCard.id != targetCard.id else {
-            walletBanner = "Выбери другую карту (сейчас выбрана сама Apple Cash)"
-            return
-        }
-
-        // Determine target pixel size from selected card's primary background/diffuse layer
-        let refAsset = backgroundAssets.first
-        let targetW = (refAsset?.width ?? 0) > 0 ? refAsset!.width : 1536
-        let targetH = (refAsset?.height ?? 0) > 0 ? refAsset!.height : 969
-
-        let pbrFiles = ["metalness@3x.png", "metalnessArmed@3x.png", "normal@3x.png", "normalArmed@3x.png"]
-        var written = 0
-        for fname in pbrFiles {
-            guard let srcAsset = sourceCard.assets.first(where: { $0.name == fname }) else { continue }
-            let rd = asDict(hd_read(srcAsset.fullPath, 0, 15_000_000))
-            guard rd.bool("ok"), let rawData = rd["data"] as? Data, let srcImg = UIImage(data: rawData),
-                  let resized = renderCropped(img: srcImg, width: targetW, height: targetH),
-                  let png = resized.pngData() else {
-                console.append("[PBR] Failed to read/resize \(fname)")
-                continue
-            }
-            let destPath = targetCard.folderPath + "/" + fname
-            let wr = asDict(hd_write(destPath, png))
-            if wr.bool("ok") {
-                written += 1
-                console.append("[PBR] Wrote \(fname) [\(targetW)x\(targetH)] -> \(targetCard.title)")
-            } else {
-                console.append("[PBR] Write failed \(fname): \(wr["error"] ?? "?")")
-            }
-        }
-
-        // If target card has no diffuse@3x.png yet, mirror its current cover into diffuse@3x.png
-        if !targetCard.assets.contains(where: { $0.name == "diffuse@3x.png" }), let ref = refAsset {
-            let rd = asDict(hd_read(ref.fullPath, 0, 15_000_000))
-            if rd.bool("ok"), let coverData = rd["data"] as? Data {
-                let wr = asDict(hd_write(targetCard.folderPath + "/diffuse@3x.png", coverData))
-                console.append("[PBR] Created diffuse@3x.png from \(ref.name): ok=\(wr.bool("ok"))")
-            }
-        }
-
-        clearCacheFolder(for: targetCard)
-        walletBanner = "Перелив добавлен (\(written) PBR-слоёв). Перезагрузи iPhone!"
-        console.append("[PBR] Done applying Apple Cash shimmer to \(targetCard.title)")
-    }
-
-    private func removeShimmerFromSelectedCard() {
-        guard let targetCard = selectedCard else { return }
-        let pbrFiles = ["metalness@3x.png", "metalnessArmed@3x.png", "normal@3x.png", "normalArmed@3x.png"]
-        var removed = 0
-        for fname in pbrFiles {
-            if asDict(hd_remove(targetCard.folderPath + "/" + fname)).bool("ok") {
-                removed += 1
-            }
-        }
-        clearCacheFolder(for: targetCard)
-        walletBanner = "Удалено PBR-слоёв: \(removed). Перезагрузи iPhone!"
-        console.append("[PBR] Removed \(removed) shimmer layers from \(targetCard.title)")
     }
 
     private func restoreSelectedCard() {

@@ -174,7 +174,7 @@ enum PasscodeThemeInstaller {
             log("[Passcode] Writing to \(dir) ...")
             // Backup any existing PNGs first
             let existing = (hd_list(dir) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
-            for e in existing where !($0IsDir(e)) {
+            for e in existing where !isDirEntry(e) {
                 let name = e["name"] as? String ?? ""
                 guard name.lowercased().hasSuffix(".png") else { continue }
                 let bURL = bDir.appendingPathComponent(name)
@@ -206,7 +206,7 @@ enum PasscodeThemeInstaller {
             : "Не удалось записать файлы (см. лог)")
     }
 
-    private static func $0IsDir(_ e: [AnyHashable: Any]) -> Bool {
+    private static func isDirEntry(_ e: [AnyHashable: Any]) -> Bool {
         e["isDir"] as? Bool ?? false
     }
 
@@ -214,7 +214,7 @@ enum PasscodeThemeInstaller {
         var removed = 0
         if let sysDir = grantSystemTelephonyUI(log: log) {
             let entries = (hd_list(sysDir) as? [AnyHashable: Any])?["entries"] as? [[AnyHashable: Any]] ?? []
-            for e in entries where !$0IsDir(e) {
+            for e in entries where !isDirEntry(e) {
                 let name = e["name"] as? String ?? ""
                 if (hd_remove(sysDir + "/" + name) as? [AnyHashable: Any])?["ok"] as? Bool ?? false {
                     removed += 1

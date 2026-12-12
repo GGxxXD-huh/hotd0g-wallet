@@ -29,6 +29,16 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/hotd0g.app Payload/
+          cat << 'EOF' > Payload/hotd0g.app/archived-expanded-entitlements.xcent
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>com.apple.developer.siri</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
           zip -qry hotd0g-wallet.ipa Payload
           ls -lh hotd0g-wallet.ipa
 

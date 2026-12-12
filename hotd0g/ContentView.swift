@@ -88,12 +88,13 @@ struct ContentView: View {
     @State private var showPosterSheet = false
     @State private var tendiesBusy = false
 
-    // Passcode (.passthm) state
+    // Passcode (.passthm + photo editor) state
     @State private var showPassthmImporter = false
     @State private var pickedPassthmURL: URL?
     @State private var passcodeStatus: String = ""
     @State private var passcodeDirInfo: String = ""
     @State private var passcodeBusy = false
+    @State private var showPasscodeEditor = false
 
     private var accentColor: Color { Theme.accent(accent) }
 
@@ -401,6 +402,17 @@ struct ContentView: View {
                     }
                     .voidCard()
 
+                    SectionLabel("Редактор пинкода из своего фото")
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Загрузи любое фото, подвинь и приблизь его под 10 кружками пинкода — приложение само нарежет и запишет все кнопки.")
+                            .font(.system(size: 13.5, design: .rounded))
+                            .foregroundColor(Theme.dim)
+                        PrimaryButton(title: "Открыть редактор фото для пинкода", color: accentColor) {
+                            showPasscodeEditor = true
+                        }
+                    }
+                    .voidCard()
+
                     SectionLabel("Установка темы .passthm")
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Выбери файл .passthm (или .zip с картинками цифр 0..9). Оригиналы сохраняются в бэкап перед заменой.")
@@ -468,6 +480,23 @@ struct ContentView: View {
                 pickedPassthmURL = url
                 passcodeStatus = "Выбран файл: \(url.lastPathComponent)"
                 console.append("[Passcode] Selected \(url.lastPathComponent) -> \(url.path)")
+            }
+        }
+        .sheet(isPresented: $showPasscodeEditor) {
+            PasscodePhotoEditorSheet(accent: accentColor) { digitMap in
+                showPasscodeEditor = false
+                ensureConnected()
+                passcodeBusy = true
+                passcodeStatus = "Записываю 10 нарезанных кнопок..."
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = PasscodeThemeInstaller.installDigitImages(digitMap) { line in
+                        DispatchQueue.main.async { console.append(line) }
+                    }
+                    DispatchQueue.main.async {
+                        passcodeBusy = false
+                        passcodeStatus = res.message
+                    }
+                }
             }
         }
     }
@@ -938,6 +967,204 @@ struct PosterBoardGuideSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
         }
+    }
+}
+
+// MARK: - Interactive Passcode Photo Editor (3x4 keypad grid with drag & zoom)
+
+struct PasscodePhotoEditorSheet: View {
+    let accent: Color
+    let onApply: ([Int: Data]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var photoItem: PhotosPickerItem?
+    @State private var image: UIImage?
+    @State private var scale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    // Canvas geometry in points (matches iOS lockscreen keypad proportions: 3 cols x 4 rows)
+    private let canvasW: CGFloat = 276
+    private let canvasH: CGFloat = 368
+    private let btnD: CGFloat = 76
+    private let gapX: CGFloat = 24
+    private let gapY: CGFloat = 18
+
+    private let layout: [(digit: Int, col: Int, row: Int)] = [
+        (1, 0, 0), (2, 1, 0), (3, 2, 0),
+        (4, 0, 1), (5, 1, 1), (6, 2, 1),
+        (7, 0, 2), (8, 1, 2), (9, 2, 2),
+        (0, 1, 3)
+    ]
+
+    private func centerFor(col: Int, row: Int) -> CGPoint {
+        let totalW = btnD * 3 + gapX * 2
+        let totalH = btnD * 4 + gapY * 3
+        let startX = (canvasW - totalW) / 2 + btnD / 2
+        let startY = (canvasH - totalH) / 2 + btnD / 2
+        return CGPoint(
+            x: startX + CGFloat(col) * (btnD + gapX),
+            y: startY + CGFloat(row) * (btnD + gapY)
+        )
+    }
+
+    var body: some View {
+        ZStack {
+            VoidBackground()
+            VStack(spacing: 16) {
+                HStack {
+                    Text("Редактор пинкода")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .foregroundColor(Theme.text)
+                    Spacer()
+                    Button("Закрыть") { dismiss() }
+                        .foregroundColor(Theme.dim)
+                }
+                .padding(.top, 14)
+
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    HStack {
+                        Image(systemName: "photo.fill")
+                        Text(image == nil ? "Выбрать фото из галереи" : "Выбрать другое фото")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
+                    .foregroundColor(Theme.text)
+                }
+
+                // Interactive preview area
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Theme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.line, lineWidth: 1))
+
+                    if let img = image {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: canvasW, height: canvasH)
+                            .scaleEffect(scale)
+                            .offset(offset)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .gesture(
+                                DragGesture()
+                                    .onChanged { v in
+                                        offset = CGSize(width: lastOffset.width + v.translation.width,
+                                                        height: lastOffset.height + v.translation.height)
+                                    }
+                                    .onEnded { _ in lastOffset = offset }
+                            )
+                    } else {
+                        Text("Выбери фото, затем двигай пальцем и крути зум")
+                            .font(.system(size: 13, design: .rounded))
+                            .foregroundColor(Theme.dim)
+                            .multilineTextAlignment(.center)
+                            .padding(24)
+                    }
+
+                    // Dimmed mask outside the 10 keypad circles
+                    Canvas { ctx, size in
+                        var mask = Path(CGRect(origin: .zero, size: size))
+                        for item in layout {
+                            let c = centerFor(col: item.col, row: item.row)
+                            mask.addEllipse(in: CGRect(x: c.x - btnD/2, y: c.y - btnD/2, width: btnD, height: btnD))
+                        }
+                        ctx.fill(mask, with: .color(Color.black.opacity(0.62)), style: FillStyle(eoFill: true))
+                        for item in layout {
+                            let c = centerFor(col: item.col, row: item.row)
+                            let circle = Path(ellipseIn: CGRect(x: c.x - btnD/2, y: c.y - btnD/2, width: btnD, height: btnD))
+                            ctx.stroke(circle, with: .color(Color.white.opacity(0.45)), lineWidth: 1.2)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                }
+                .frame(width: canvasW, height: canvasH)
+
+                if image != nil {
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text("Масштаб: \(Int(scale * 100))%")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(Theme.dim)
+                            Spacer()
+                            Button("Сбросить") {
+                                scale = 1.0
+                                offset = .zero
+                                lastOffset = .zero
+                            }
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        }
+                        Slider(value: $scale, in: 0.6...3.0)
+                            .tint(accent)
+                    }
+                }
+
+                PrimaryButton(title: "Нарезать и применить на пинкод", color: accent, disabled: image == nil) {
+                    if let map = sliceDigits() {
+                        onApply(map)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
+        }
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let uiImg = UIImage(data: data) {
+                    await MainActor.run {
+                        image = uiImg
+                        scale = 1.0
+                        offset = .zero
+                        lastOffset = .zero
+                    }
+                }
+            }
+        }
+    }
+
+    private func sliceDigits() -> [Int: Data]? {
+        guard let img = image else { return nil }
+        let outPx = CGFloat(PasscodeThemeInstaller.defaultButtonPixelSize())
+        let pxPerPt = outPx / btnD
+        let fullW = canvasW * pxPerPt
+        let fullH = canvasH * pxPerPt
+
+        // Render full transformed image onto high-res canvas
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = false
+        let fullRenderer = UIGraphicsImageRenderer(size: CGSize(width: fullW, height: fullH), format: fmt)
+        let fullCanvas = fullRenderer.image { _ in
+            let fillScale = max(fullW / img.size.width, fullH / img.size.height) * scale
+            let drawW = img.size.width * fillScale
+            let drawH = img.size.height * fillScale
+            let drawX = (fullW - drawW) / 2 + offset.width * pxPerPt
+            let drawY = (fullH - drawH) / 2 + offset.height * pxPerPt
+            img.draw(in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+        }
+
+        var result: [Int: Data] = [:]
+        let btnSize = CGSize(width: outPx, height: outPx)
+        for item in layout {
+            let c = centerFor(col: item.col, row: item.row)
+            let cropX = (c.x - btnD/2) * pxPerPt
+            let cropY = (c.y - btnD/2) * pxPerPt
+            let btnRenderer = UIGraphicsImageRenderer(size: btnSize, format: fmt)
+            let btnImg = btnRenderer.image { _ in
+                UIBezierPath(ovalIn: CGRect(origin: .zero, size: btnSize)).addClip()
+                fullCanvas.draw(at: CGPoint(x: -cropX, y: -cropY))
+            }
+            if let png = btnImg.pngData() {
+                result[item.digit] = png
+            }
+        }
+        return result
     }
 }
 

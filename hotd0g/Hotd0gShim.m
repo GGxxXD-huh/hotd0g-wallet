@@ -1335,4 +1335,44 @@ NSDictionary *hd_remove(NSString *path) {
     return @{ @"ok": @NO, @"error": err.localizedDescription ?: @"remove failed", @"errnoValue": @(errno) };
 }
 
+NSDictionary *hd_mkdir(NSString *path) {
+    if (!path.length) return @{ @"ok": @NO, @"error": @"empty path" };
+    NSError *err = nil;
+    BOOL ok = [[NSFileManager defaultManager] createDirectoryAtPath:path
+                                        withIntermediateDirectories:YES
+                                                         attributes:nil
+                                                              error:&err];
+    if (ok) return @{ @"ok": @YES };
+    return @{ @"ok": @NO, @"error": err.localizedDescription ?: @"mkdir failed", @"errnoValue": @(errno) };
+}
+
+NSDictionary *hd_read_plist(NSString *path) {
+    if (!path.length) return @{ @"ok": @NO, @"error": @"empty path" };
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return @{ @"ok": @NO, @"error": @"read failed", @"errnoValue": @(errno) };
+    NSError *err = nil;
+    id obj = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:&err];
+    if (!obj || ![obj isKindOfClass:[NSDictionary class]]) {
+        return @{ @"ok": @NO, @"error": err.localizedDescription ?: @"not a plist dict" };
+    }
+    return @{ @"ok": @YES, @"plist": obj };
+}
+
+NSDictionary *hd_open_app(NSString *bundleID) {
+    if (!bundleID.length) return @{ @"ok": @NO, @"error": @"empty bundleID" };
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!wsClass) return @{ @"ok": @NO, @"error": @"LSApplicationWorkspace missing" };
+    SEL defSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (![wsClass respondsToSelector:defSel]) return @{ @"ok": @NO, @"error": @"defaultWorkspace missing" };
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    id ws = [wsClass performSelector:defSel];
+    if (!ws || ![ws respondsToSelector:openSel]) return @{ @"ok": @NO, @"error": @"openApplicationWithBundleID missing" };
+    BOOL (*fn)(id, SEL, NSString *) = (BOOL (*)(id, SEL, NSString *))[ws methodForSelector:openSel];
+    BOOL ok = fn(ws, openSel, bundleID);
+#pragma clang diagnostic pop
+    return @{ @"ok": @(ok) };
+}
+
 

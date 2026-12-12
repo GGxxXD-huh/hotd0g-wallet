@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 import Combine
 import UIKit
 
@@ -66,14 +67,28 @@ final class ConsoleModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var console = ConsoleModel()
+    @AppStorage("accent") private var accent = 0
+    @AppStorage("mode") private var mode = 1
+    @State private var tab = 0
+
+    // Exploit + Wallet state
     @State private var connected = false
     @State private var cards: [WalletCard] = []
     @State private var selectedCardID: String = ""
     @State private var currentCardPreview: UIImage?
-
     @State private var pickedItem: PhotosPickerItem?
     @State private var pickedImage: UIImage?
     @State private var croppedPreview: UIImage?
+    @State private var walletBanner: String = ""
+
+    // Tendies / PosterBoard state
+    @State private var showFileImporter = false
+    @State private var pickedTendiesURL: URL?
+    @State private var tendiesStatus: String = ""
+    @State private var showPosterSheet = false
+    @State private var tendiesBusy = false
+
+    private var accentColor: Color { Theme.accent(accent) }
 
     private var selectedCard: WalletCard? {
         cards.first(where: { $0.id == selectedCardID })
@@ -86,118 +101,377 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("1. Сканирование карт") {
-                    Button("1. Сканировать карты Wallet + TelephonyUI") {
-                        scanAll()
-                    }
-                    if !cards.isEmpty {
-                        Text("Найдено карт (.pkpass): \(cards.count)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        TabView(selection: $tab) {
+            walletTab
+                .tabItem { Label("Карты", systemImage: "creditcard.fill") }
+                .tag(0)
 
-                if !cards.isEmpty {
-                    Section("2. Выбор карты") {
-                        Picker("Карта", selection: $selectedCardID) {
-                            ForEach(cards) { card in
-                                Text("\(card.title) (\(card.assets.count) PNG)").tag(card.id)
-                            }
+            tendiesTab
+                .tabItem { Label("Обои", systemImage: "sparkles.rectangle.stack.fill") }
+                .tag(1)
+
+            settingsLogTab
+                .tabItem { Label("Система", systemImage: "slider.horizontal.3") }
+                .tag(2)
+        }
+        .background(VoidBackground())
+        .onAppear { console.start() }
+        .onChange(of: selectedCardID) { _, _ in
+            loadCurrentCardPreview()
+            recomputePreviewCrop()
+        }
+        .onChange(of: pickedItem) { _, newItem in
+            loadPickedPhoto(newItem)
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [UTType.data, UTType.zip, UTType.archive],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    pickedTendiesURL = url
+                    tendiesStatus = "Выбран файл: \(url.lastPathComponent)"
+                    console.append("[Tendies] Selected \(url.lastPathComponent)")
+                }
+            case .failure(let err):
+                tendiesStatus = "Ошибка выбора файла: \(err.localizedDescription)"
+            }
+        }
+        .sheet(isPresented: $showPosterSheet) {
+            PosterBoardGuideSheet(accent: accentColor) {
+                let r = asDict(hd_open_app("com.apple.PosterBoard"))
+                console.append("[PosterBoard] openApplicationWithBundleID -> ok=\(r.bool("ok")) err=\(r["error"] ?? "none")")
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    // MARK: - Tab 1: Wallet (VoidDiary design + DotClock)
+
+    private var walletTab: some View {
+        ZStack(alignment: .top) {
+            VoidBackground()
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(Glow(color: accentColor), alignment: .top)
+                .clipped()
+                .allowsHitTesting(false)
+
+            ScreenScroll(indicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerBar(title: "VoidWallet", subtitle: formattedDate())
+
+                    TimelineView(.periodic(from: Date(), by: 15)) { ctx in
+                        VStack(alignment: .leading, spacing: 14) {
+                            DotClock(time: timeString(ctx.date), color: accentColor)
+                            DayBar(progress: dayProgress(ctx.date), color: accentColor)
                         }
-                        if let card = selectedCard {
-                            if !card.subtitle.isEmpty {
-                                Text(card.subtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+
+                    SectionLabel("Apple Wallet")
+                    VStack(spacing: 12) {
+                        PrimaryButton(title: cards.isEmpty ? "Сканировать карты" : "Обновить список карт (\(cards.count))", color: accentColor) {
+                            scanWalletCards()
+                        }
+
+                        if !walletBanner.isEmpty {
+                            Text(walletBanner)
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
+                                .foregroundColor(Theme.ok)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .voidCard()
+
+                    if !cards.isEmpty {
+                        SectionLabel("Выбор карты")
+                        VStack(alignment: .leading, spacing: 12) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(cards) { card in
+                                        let active = card.id == selectedCardID
+                                        Button {
+                                            selectedCardID = card.id
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(card.title)
+                                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                                    .lineLimit(1)
+                                                Text("\(card.assets.count) слоёв PNG")
+                                                    .font(.system(size: 11, design: .rounded))
+                                                    .foregroundColor(active ? Theme.bg.opacity(0.8) : Theme.dim)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(active ? accentColor : Theme.cardHi))
+                                            .foregroundColor(active ? Theme.bg : Theme.text)
+                                        }
+                                        .buttonStyle(PressScale())
+                                    }
+                                }
                             }
+
                             if let cur = currentCardPreview {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Текущая обложка:")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Текущая обложка")
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .foregroundColor(Theme.dim)
                                     Image(uiImage: cur)
                                         .resizable()
                                         .scaledToFit()
-                                        .frame(maxHeight: 140)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .frame(maxHeight: 165)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line, lineWidth: 1))
                                 }
                             }
-                            Text("Слоёв обложки для замены: \(backgroundAssets.map { "\($0.name) [\($0.width)x\($0.height)]" }.joined(separator: ", "))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
 
-                    Section("3. Новое фото и применение") {
-                        PhotosPicker(selection: $pickedItem, matching: .images) {
-                            Label(pickedImage == nil ? "Выбрать фото из галереи" : "Выбрать другое фото", systemImage: "photo")
+                            Text("Будут обновлены: \(backgroundAssets.map { "\($0.name)" }.joined(separator: ", "))")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundColor(Theme.dim)
                         }
-                        if let preview = croppedPreview {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Превью после обрезки:")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        .voidCard()
+
+                        SectionLabel("Новый дизайн карты")
+                        VStack(spacing: 12) {
+                            PhotosPicker(selection: $pickedItem, matching: .images) {
+                                HStack {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                    Text(pickedImage == nil ? "Выбрать фото из галереи" : "Выбрать другое фото")
+                                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundColor(Theme.dim)
+                                }
+                                .foregroundColor(Theme.text)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
+                            }
+
+                            if let preview = croppedPreview {
                                 Image(uiImage: preview)
                                     .resizable()
                                     .scaledToFit()
-                                    .frame(maxHeight: 140)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .frame(maxHeight: 165)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(accentColor.opacity(0.7), lineWidth: 1.5))
                             }
-                        }
-                        Button("2. Заменить все слои обложки + очистить .cache") {
-                            applyImageToSelectedCard()
-                        }
-                        .disabled(pickedImage == nil || backgroundAssets.isEmpty)
 
-                        Button("Откатить оригинал из бэкапа + очистить .cache", role: .destructive) {
-                            restoreSelectedCard()
+                            PrimaryButton(
+                                title: "Применить на карту + очистить кэш",
+                                color: accentColor,
+                                disabled: pickedImage == nil || backgroundAssets.isEmpty
+                            ) {
+                                applyImageToSelectedCard()
+                            }
+
+                            Button {
+                                restoreSelectedCard()
+                            } label: {
+                                Text("Откатить оригинал из бэкапа")
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundColor(Theme.bad)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(PressScale())
                         }
-                        .disabled(backgroundAssets.isEmpty)
+                        .voidCard()
                     }
                 }
-
-                Section("Лог (Documents/hotd0g_wallet.log)") {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            Text(console.output)
-                                .font(.system(.caption2, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id("bottom")
-                        }
-                        .frame(height: 220)
-                        .onChange(of: console.output) { _, _ in
-                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                        }
-                    }
-                    HStack {
-                        Button("Копировать лог") {
-                            UIPasteboard.general.string = console.output
-                        }
-                        Spacer()
-                        Button("Очистить") {
-                            console.clear()
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Wallet Card Lab v2")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear { console.start() }
-            .onChange(of: selectedCardID) { _, _ in
-                loadCurrentCardPreview()
-                recomputePreviewCrop()
-            }
-            .onChange(of: pickedItem) { _, newItem in
-                loadPickedPhoto(newItem)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
             }
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Tab 2: Tendies -> PosterBoard
+
+    private var tendiesTab: some View {
+        ZStack(alignment: .top) {
+            VoidBackground()
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(Glow(color: Theme.posterBlue), alignment: .top)
+                .clipped()
+                .allowsHitTesting(false)
+
+            ScreenScroll(indicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerBar(title: "Обои", subtitle: "PosterBoard • .tendies")
+
+                    SectionLabel("Установка .tendies")
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Выбери файл .tendies (или .zip), приложение распакует его в PRBPosterExtensionDataStore, затем открой PosterBoard и закрой свайпом.")
+                            .font(.system(size: 14, design: .rounded))
+                            .foregroundColor(Theme.dim)
+
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "doc.zipper")
+                                    .foregroundColor(accentColor)
+                                Text(pickedTendiesURL?.lastPathComponent ?? "Выбрать файл .tendies")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundColor(Theme.dim)
+                            }
+                            .foregroundColor(Theme.text)
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.cardHi))
+                        }
+                        .buttonStyle(PressScale())
+
+                        PrimaryButton(
+                            title: tendiesBusy ? "Записываю в PosterBoard..." : "Установить .tendies",
+                            color: accentColor,
+                            disabled: pickedTendiesURL == nil || tendiesBusy
+                        ) {
+                            installSelectedTendies()
+                        }
+
+                        if !tendiesStatus.isEmpty {
+                            Text(tendiesStatus)
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
+                                .foregroundColor(Theme.text)
+                        }
+                    }
+                    .voidCard()
+
+                    SectionLabel("Быстрый запуск")
+                    VStack(spacing: 12) {
+                        PrimaryButton(title: "Открыть PosterBoard", color: Theme.posterBlue, textColor: .white) {
+                            showPosterSheet = true
+                        }
+                        Text("Покажет инструкцию со свайпом и запустит PosterBoard.")
+                            .font(.system(size: 12, design: .rounded))
+                            .foregroundColor(Theme.dim)
+                    }
+                    .voidCard()
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Theme + Log
+
+    private var settingsLogTab: some View {
+        ZStack(alignment: .top) {
+            VoidBackground()
+            ScreenScroll(indicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerBar(title: "Система", subtitle: "Тема Void • Лог")
+
+                    SectionLabel("Акцентный цвет")
+                    HStack(spacing: 12) {
+                        ForEach(0..<Theme.accents.count, id: \.self) { i in
+                            Button {
+                                accent = i
+                            } label: {
+                                Circle()
+                                    .fill(Theme.accents[i].color)
+                                    .frame(width: 34, height: 34)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Theme.text, lineWidth: accent == i ? 2.5 : 0)
+                                            .padding(-3)
+                                    )
+                            }
+                            .buttonStyle(PressScale())
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .voidCard()
+
+                    SectionLabel("Тема")
+                    Picker("Тема", selection: $mode) {
+                        Text("Авто").tag(0)
+                        Text("Тёмная").tag(1)
+                        Text("Светлая").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .voidCard()
+
+                    SectionLabel("Лог (Documents/hotd0g_wallet.log)")
+                    VStack(spacing: 10) {
+                        ScrollView {
+                            Text(console.output.isEmpty ? "Лог пуст" : console.output)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(Theme.text)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 260)
+
+                        HStack {
+                            Button("Копировать") {
+                                UIPasteboard.general.string = console.output
+                            }
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            Spacer()
+                            Button("Очистить", role: .destructive) {
+                                console.clear()
+                            }
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        }
+                    }
+                    .voidCard()
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
+            }
+        }
+    }
+
+    // MARK: - Header & Clock helpers
+
+    private func headerBar(title: String, subtitle: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(subtitle)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(Theme.dim)
+                Text(title)
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .foregroundColor(Theme.text)
+            }
+            Spacer()
+            Button {
+                tab = 2
+            } label: {
+                RoundIcon(name: "gearshape.fill")
+            }
+            .buttonStyle(PressScale())
+        }
+    }
+
+    private func formattedDate() -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "EEEE, d MMMM"
+        let s = df.string(from: Date())
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    private func timeString(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private func dayProgress(_ d: Date) -> Double {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        let mins = Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
+        return min(1, max(0, mins / 1440.0))
+    }
+
+    // MARK: - Wallet & Tendies logic
 
     private func ensureConnected() {
         if !connected {
@@ -207,32 +481,18 @@ struct ContentView: View {
         }
     }
 
-    private func scanAll() {
+    private func scanWalletCards() {
         ensureConnected()
         cards = []
+        walletBanner = ""
 
-        // Check TelephonyUI cache paths for passcode customization
-        for telPath in [
-            "/private/var/mobile/Library/Caches/TelephonyUI-9",
-            "/private/var/mobile/Library/Caches/TelephonyUI-10",
-            "/private/var/mobile/Library/Caches/TelephonyUI-8"
-        ] {
-            let g = asDict(hd_fid_grant(telPath))
-            console.append("[TelephonyUI] \(telPath) -> ok=\(g.bool("ok")) token=\(g["tokenClass"] ?? "none")")
-            if g.bool("ok"), !g.str("resolved").isEmpty {
-                let entries = asDict(hd_list(g.str("resolved")))["entries"] as? [[AnyHashable: Any]] ?? []
-                console.append("[TelephonyUI] \(telPath) entries=\(entries.count): \(entries.prefix(6).map { $0.str("name") }.joined(separator: ", "))")
-            }
-        }
-
-        // Scan Wallet Cards (.pkpass only; map sibling .cache folder)
         let cardsPath = "/private/var/mobile/Library/Passes/Cards"
         let grant = asDict(hd_fid_grant(cardsPath))
         let ok = grant.bool("ok")
         let resolved = grant.str("resolved")
         console.append("[Wallet] fid_grant ok=\(ok) resolved=\(resolved) token=\(grant["tokenClass"] ?? "none")")
         guard ok, !resolved.isEmpty else {
-            console.append("[Wallet] FAILED: \(grant["error"] ?? grant["detail"] ?? "?")")
+            walletBanner = "Нет доступа к Passes/Cards (см. лог)"
             return
         }
 
@@ -248,7 +508,6 @@ struct ContentView: View {
             let cardEntries = asDict(hd_list(cardPath))["entries"] as? [[AnyHashable: Any]] ?? []
 
             var title = baseID
-            var subtitle = name
             if cardEntries.contains(where: { $0.str("name") == "pass.json" }) {
                 let rd = asDict(hd_read(cardPath + "/pass.json", 0, 65536))
                 if rd.bool("ok"), let data = rd["data"] as? Data,
@@ -282,16 +541,33 @@ struct ContentView: View {
                 return (a.width * a.height) > (b.width * b.height)
             }
 
-            // Log sibling .cache contents
-            let cacheEntries = asDict(hd_list(cachePath))["entries"] as? [[AnyHashable: Any]] ?? []
-            console.append("[Card] \(title) | PNGs=\(assets.count) | .cache items=\(cacheEntries.count)")
-            found.append(WalletCard(id: name, folderName: name, folderPath: cardPath, cachePath: cachePath, title: title, subtitle: subtitle, assets: assets))
+            found.append(WalletCard(id: name, folderName: name, folderPath: cardPath, cachePath: cachePath, title: title, subtitle: name, assets: assets))
         }
 
         cards = found
         if let first = found.first {
             selectedCardID = first.id
             loadCurrentCardPreview()
+        }
+        walletBanner = "Найдено карт: \(found.count)"
+    }
+
+    private func installSelectedTendies() {
+        guard let url = pickedTendiesURL else { return }
+        ensureConnected()
+        tendiesBusy = true
+        tendiesStatus = "Распаковываю и записываю..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = TendiesInstaller.installTendies(fileURL: url) { line in
+                DispatchQueue.main.async { console.append(line) }
+            }
+            DispatchQueue.main.async {
+                tendiesBusy = false
+                tendiesStatus = res.message
+                if res.ok {
+                    showPosterSheet = true
+                }
+            }
         }
     }
 
@@ -331,7 +607,6 @@ struct ContentView: View {
                let img = UIImage(data: data) {
                 await MainActor.run {
                     pickedImage = img
-                    console.append("Picked photo: \(Int(img.size.width))x\(Int(img.size.height))")
                     recomputePreviewCrop()
                 }
             }
@@ -372,63 +647,51 @@ struct ContentView: View {
 
     private func clearCacheFolder(for card: WalletCard) {
         let entries = asDict(hd_list(card.cachePath))["entries"] as? [[AnyHashable: Any]] ?? []
-        console.append("[Cache] Clearing \(entries.count) items in \(card.cachePath)")
         var removed = 0
         for e in entries {
             let name = e.str("name")
             guard !name.isEmpty, name != ".", name != ".." else { continue }
-            let target = card.cachePath + "/" + name
-            let rm = asDict(hd_remove(target))
-            if rm.bool("ok") {
-                removed += 1
-            } else {
-                console.append("[Cache] Failed removing \(name): \(rm["error"] ?? "?")")
-            }
+            if asDict(hd_remove(card.cachePath + "/" + name)).bool("ok") { removed += 1 }
         }
-        console.append("[Cache] Removed \(removed)/\(entries.count) cached items")
+        console.append("[Cache] Removed \(removed)/\(entries.count) cached items in \(card.cachePath)")
     }
 
     private func applyImageToSelectedCard() {
         guard let card = selectedCard, let img = pickedImage else { return }
+        var okCount = 0
         for asset in backgroundAssets {
             let bURL = backupURL(card: card, asset: asset)
             if !FileManager.default.fileExists(atPath: bURL.path) {
                 let rd = asDict(hd_read(asset.fullPath, 0, 15_000_000))
                 if rd.bool("ok"), let orig = rd["data"] as? Data {
                     try? orig.write(to: bURL)
-                    console.append("[Backup] Saved \(asset.name) (\(orig.count) B)")
                 }
             }
             guard let outImg = renderCropped(img: img, width: asset.width, height: asset.height),
-                  let png = outImg.pngData() else {
-                console.append("[Write] Skip \(asset.name) (render failed)")
-                continue
-            }
-            let wr = asDict(hd_write(asset.fullPath, png))
-            if wr.bool("ok") {
-                console.append("[Write] OK \(asset.name) [\(asset.width)x\(asset.height)] (\(wr["bytesWritten"] ?? 0) B)")
-            } else {
-                console.append("[Write] FAIL \(asset.name): errno=\(wr["errnoValue"] ?? "?") err=\(wr["error"] ?? "?")")
+                  let png = outImg.pngData() else { continue }
+            if asDict(hd_write(asset.fullPath, png)).bool("ok") {
+                okCount += 1
             }
         }
         clearCacheFolder(for: card)
         loadCurrentCardPreview()
-        console.append("DONE! Reboot iPhone to let passd rebuild Wallet cache.")
+        walletBanner = "Обновлено слоёв: \(okCount)/\(backgroundAssets.count). Перезагрузи iPhone!"
+        console.append("[Wallet] Applied \(okCount) layers to \(card.title)")
     }
 
     private func restoreSelectedCard() {
         guard let card = selectedCard else { return }
+        var restored = 0
         for asset in backgroundAssets {
             let bURL = backupURL(card: card, asset: asset)
-            guard let orig = try? Data(contentsOf: bURL) else {
-                console.append("[Restore] No backup for \(asset.name)")
-                continue
+            if let orig = try? Data(contentsOf: bURL),
+               asDict(hd_write(asset.fullPath, orig)).bool("ok") {
+                restored += 1
             }
-            let wr = asDict(hd_write(asset.fullPath, orig))
-            console.append("[Restore] \(asset.name): ok=\(wr.bool("ok"))")
         }
         clearCacheFolder(for: card)
         loadCurrentCardPreview()
+        walletBanner = "Откачено слоёв: \(restored). Перезагрузи iPhone!"
     }
 
     private func parsePNGSize(_ data: Data) -> (Int, Int) {
@@ -440,6 +703,91 @@ struct ContentView: View {
         let w = (Int(bytes[16]) << 24) | (Int(bytes[17]) << 16) | (Int(bytes[18]) << 8) | Int(bytes[19])
         let h = (Int(bytes[20]) << 24) | (Int(bytes[21]) << 16) | (Int(bytes[22]) << 8) | Int(bytes[23])
         return (w, h)
+    }
+}
+
+// MARK: - Interactive PosterBoard Animation Sheet
+
+struct PosterBoardGuideSheet: View {
+    let accent: Color
+    let onOpenPosterBoard: () -> Void
+    @State private var swipeUp = false
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            VoidBackground()
+            VStack(spacing: 20) {
+                Capsule()
+                    .fill(Theme.line)
+                    .frame(width: 42, height: 5)
+                    .padding(.top, 10)
+
+                Text("Обои записаны!")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundColor(Theme.text)
+
+                // Interactive animated mini-iPhone demonstrating PosterBoard open -> swipe up close
+                ZStack {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(Theme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.line, lineWidth: 2))
+                        .frame(width: 140, height: 220)
+
+                    // Simulated PosterBoard card sliding up
+                    VStack(spacing: 8) {
+                        Text("09:41")
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
+                        Text("PosterBoard")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    .frame(width: 120, height: 196)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(LinearGradient(colors: [Theme.posterBlue, accent], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                    .scaleEffect(swipeUp ? 0.82 : 1.0)
+                    .offset(y: swipeUp ? -32 : 0)
+                    .opacity(swipeUp ? 0.35 : 1.0)
+
+                    // Animated swipe-up gesture indicator
+                    VStack(spacing: 2) {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                        Capsule()
+                            .fill(.white)
+                            .frame(width: 46, height: 4)
+                    }
+                    .offset(y: swipeUp ? 30 : 86)
+                    .opacity(pulse ? 1 : 0.4)
+                }
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                        swipeUp = true
+                        pulse = true
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. Нажми синюю кнопку «Открыть PosterBoard» ниже.")
+                    Text("2. Дождись открытия, затем просто свайпни вверх и закрой PosterBoard.")
+                    Text("3. Открой экран блокировки / выбор обоев — новые обои появятся в списке!")
+                }
+                .font(.system(size: 13.5, design: .rounded))
+                .foregroundColor(Theme.dim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .voidCard(pad: 14)
+
+                PrimaryButton(title: "Открыть PosterBoard", color: Theme.posterBlue, textColor: .white) {
+                    onOpenPosterBoard()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+        }
     }
 }
 

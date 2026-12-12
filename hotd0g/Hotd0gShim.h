@@ -38,6 +38,9 @@ NSDictionary *hd_list(NSString *path);
 NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes);
 NSDictionary *hd_write(NSString *path, NSData *data);
 NSDictionary *hd_remove(NSString *path);
+NSDictionary *hd_mkdir(NSString *path);
+NSDictionary *hd_read_plist(NSString *path);
+NSDictionary *hd_open_app(NSString *bundleID);
 
 NSDictionary *hd_identity(void);
 

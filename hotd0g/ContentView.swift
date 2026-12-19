@@ -98,6 +98,10 @@ struct ContentView: View {
     @State private var passcodeBusy = false
     @State private var showPasscodeEditor = false
 
+    // Muse container dumper state
+    @State private var museDumpStatus: String = ""
+    @State private var museDumpBusy: Bool = false
+
     private var accentColor: Color { Theme.accent(accent) }
 
     private var selectedCard: WalletCard? {
@@ -627,6 +631,23 @@ struct ContentView: View {
                     }
                     .buttonStyle(PressScale())
 
+                    SectionLabel("Дамп Muse (com.facebook.hatch)")
+                    VStack(alignment: .leading, spacing: 10) {
+                        PrimaryButton(
+                            title: museDumpBusy ? "Дампим контейнер Muse..." : "Сдампить файлы Muse",
+                            color: accentColor,
+                            disabled: museDumpBusy
+                        ) {
+                            dumpMuseContainer()
+                        }
+                        if !museDumpStatus.isEmpty {
+                            Text(museDumpStatus)
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                                .foregroundColor(Theme.text)
+                        }
+                    }
+                    .voidCard()
+
                     SectionLabel("Лог (Documents/hotd0g_wallet.log)")
                     VStack(spacing: 10) {
                         ScrollView {
@@ -698,6 +719,109 @@ struct ContentView: View {
         let c = Calendar.current.dateComponents([.hour, .minute], from: d)
         let mins = Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
         return min(1, max(0, mins / 1440.0))
+    }
+
+    // MARK: - Muse Container Dumper (com.facebook.hatch)
+
+    private func dumpMuseContainer() {
+        ensureConnected()
+        museDumpBusy = true
+        museDumpStatus = "Ищу контейнер com.facebook.hatch..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            let log: (String) -> Void = { line in
+                DispatchQueue.main.async { console.append(line) }
+            }
+            var containerPath: String? = nil
+            let appsRoot = "/private/var/mobile/Containers/Data/Application"
+            let g = asDict(hd_photos_grant(appsRoot))
+            if g.bool("ok"), let resolved = g["url"] as? String, !resolved.isEmpty {
+                let entries = asDict(hd_list(resolved))["entries"] as? [[AnyHashable: Any]] ?? []
+                log("[MuseDump] Scanning \(entries.count) app containers...")
+                for e in entries where e.bool("isDir") {
+                    let name = e.str("name")
+                    guard !name.isEmpty, name != ".", name != ".." else { continue }
+                    let metaPath = resolved + "/" + name + "/.com.apple.mobile_container_manager.metadata.plist"
+                    let pl = asDict(hd_read_plist(metaPath))
+                    if pl.bool("ok"), let dict = pl["plist"] as? [String: Any],
+                       let bid = dict["MCMMetadataIdentifier"] as? String,
+                       bid == "com.facebook.hatch" {
+                        containerPath = resolved + "/" + name
+                        log("[MuseDump] Found com.facebook.hatch -> \(containerPath!)")
+                        break
+                    }
+                }
+            }
+
+            if containerPath == nil {
+                let hits = hd_search_inodes("com.facebook.hatch") ?? []
+                log("[MuseDump] inode fallback hits: \(hits.count)")
+                if let first = hits.first {
+                    let norm = first.hasPrefix("/private") ? first : "/private" + first
+                    if let r = norm.range(of: "/Library/") {
+                        let base = String(norm[..<r.lowerBound])
+                        let gg = asDict(hd_photos_grant(base))
+                        if gg.bool("ok"), let u = gg["url"] as? String, !u.isEmpty {
+                            containerPath = u
+                        }
+                    }
+                }
+            }
+
+            guard let root = containerPath else {
+                DispatchQueue.main.async {
+                    museDumpBusy = false
+                    museDumpStatus = "Контейнер com.facebook.hatch не найден (см. лог)"
+                }
+                return
+            }
+
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            let outRoot = docs.appendingPathComponent("muse_dump", isDirectory: true)
+            try? FileManager.default.removeItem(at: outRoot)
+            try? FileManager.default.createDirectory(at: outRoot, withIntermediateDirectories: true)
+
+            let allowedExts: Set<String> = ["plist", "json", "txt", "log", "xml", "cfg", "conf", "ini", "yaml", "yml"]
+            var dumped = 0
+            var listed = 0
+
+            func walk(_ dir: String, rel: String, depth: Int) {
+                if depth > 3 || dumped >= 150 { return }
+                let entries = asDict(hd_list(dir))["entries"] as? [[AnyHashable: Any]] ?? []
+                for e in entries {
+                    let name = e.str("name")
+                    guard !name.isEmpty, name != ".", name != ".." else { continue }
+                    let full = dir + "/" + name
+                    let subRel = rel.isEmpty ? name : (rel + "/" + name)
+                    listed += 1
+                    if e.bool("isDir") {
+                        walk(full, rel: subRel, depth: depth + 1)
+                    } else {
+                        let ext = (name as NSString).pathExtension.lowercased()
+                        let size = e["size"] as? Int ?? 0
+                        if allowedExts.contains(ext) && size > 0 && size <= 2_000_000 && dumped < 150 {
+                            let rd = asDict(hd_read(full, 0, UInt64(size)))
+                            if rd.bool("ok"), let data = rd["data"] as? Data {
+                                let dst = outRoot.appendingPathComponent(subRel)
+                                try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try? data.write(to: dst)
+                                dumped += 1
+                                log("[MuseDump] saved \(subRel) (\(data.count) B)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            for sub in ["Library/Preferences", "Library/Application Support", "Library/Caches", "Documents", "tmp"] {
+                walk(root + "/" + sub, rel: sub, depth: 0)
+            }
+
+            log("[MuseDump] Done: listed=\(listed), dumped=\(dumped) files to Documents/muse_dump/")
+            DispatchQueue.main.async {
+                museDumpBusy = false
+                museDumpStatus = "Готово: найдено \(listed) объектов, сдамплено \(dumped) конфигов/логов в Documents/muse_dump/"
+            }
+        }
     }
 
     // MARK: - Wallet & Tendies logic

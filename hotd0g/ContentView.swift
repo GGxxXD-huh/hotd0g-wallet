@@ -740,13 +740,21 @@ struct ContentView: View {
                 for e in entries where e.bool("isDir") {
                     let name = e.str("name")
                     guard !name.isEmpty, name != ".", name != ".." else { continue }
-                    let metaPath = resolved + "/" + name + "/.com.apple.mobile_container_manager.metadata.plist"
+                    let base = resolved + "/" + name
+                    let prefCheck = asDict(hd_status(base + "/Library/Preferences/com.facebook.hatch.plist"))
+                    let cacheCheck = asDict(hd_status(base + "/Library/Caches/com.facebook.hatch"))
+                    if prefCheck.bool("exists") || cacheCheck.bool("exists") {
+                        containerPath = base
+                        log("[MuseDump] Found com.facebook.hatch via prefs/cache -> \(base)")
+                        break
+                    }
+                    let metaPath = base + "/.com.apple.mobile_container_manager.metadata.plist"
                     let pl = asDict(hd_read_plist(metaPath))
                     if pl.bool("ok"), let dict = pl["plist"] as? [String: Any],
                        let bid = dict["MCMMetadataIdentifier"] as? String,
                        bid == "com.facebook.hatch" {
-                        containerPath = resolved + "/" + name
-                        log("[MuseDump] Found com.facebook.hatch -> \(containerPath!)")
+                        containerPath = base
+                        log("[MuseDump] Found com.facebook.hatch via MCM -> \(base)")
                         break
                     }
                 }
